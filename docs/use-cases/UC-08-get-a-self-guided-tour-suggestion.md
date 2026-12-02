@@ -1,5 +1,5 @@
 # UC-8 — Get a self-guided tour suggestion
-
+note "planner somehow take from concriege a previous messages from others agents or on chat"
 ## Summary
 
 |                     |                                                                  |
