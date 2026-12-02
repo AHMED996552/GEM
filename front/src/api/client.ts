@@ -19,10 +19,12 @@ export class ApiClient {
     return response.json() as Promise<T>
   }
 
-  async post<T>(path: string, body: unknown): Promise<T> {
+  async post<T>(path: string, body: unknown, headers: HeadersInit = {}): Promise<T> {
+    const requestHeaders = new Headers(headers)
+    requestHeaders.set('Content-Type', 'application/json')
     const response = await fetch(`${this.baseUrl}${path}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: requestHeaders,
       body: JSON.stringify(body),
     })
     return response.json() as Promise<T>

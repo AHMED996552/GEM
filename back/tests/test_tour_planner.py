@@ -1,6 +1,8 @@
 """UC-08 deterministic authored-tour selection tests."""
 import pytest
 
+from app.contracts.retrieval import EvidenceItem
+from app.retrieval import RetrievalEngine
 from app.specialists.tour_planner import (
     AuthoredStop,
     AuthoredTour,
@@ -132,6 +134,7 @@ def test_contract_clarifies_each_missing_criterion() -> None:
     assert response.status == "clarify"
     assert response.clarify_fields == ("time", "interest")
     assert response.tour is None
+    assert request.to_contract()["deadline_ms"] == 5000
 
 
 def test_contract_reports_available_durations_when_no_tour_fits_time() -> None:
@@ -178,3 +181,72 @@ def test_contract_returns_only_authored_stops_in_authored_order() -> None:
         (2, "p-1"),
     ]
     assert all(stop.reason is None and not stop.evidence for stop in response.tour.stops)
+    contract = response.to_contract()
+    assert contract["data"]["tour_id"] == "t-001"
+    assert contract["data"]["stops"][0]["evidence"] == []
+    assert contract["citations"] == []
+    assert contract["error"] is None
+
+
+@pytest.mark.asyncio
+async def test_enriches_each_stop_with_approved_evidence_without_changing_itinerary() -> None:
+    request = TourPlanningRequest(
+        request_id="request-1", trace_id="trace-1", locale="en", time_minutes=45, interests=("history",)
+    )
+    authored = AuthoredTour(
+        tour_id="t-001", name="History tour", duration_minutes=45, interests=("history",),
+        stops=(AuthoredStop("hall", "Grand Hall"), AuthoredStop("obelisk", "Hanging Obelisk")),
+    )
+    evidence = (
+        EvidenceItem(
+            content_id="hall", chunk_id="hall-1", source_id="gem-guide", source_title="GEM guide",
+            source_url="https://example.test/gem-guide", locale="en",
+            excerpt="Grand Hall introduces visitors to the museum's collection.",
+            approval_status="public_approved", museum_scope="gem",
+        ),
+        EvidenceItem(
+            content_id="obelisk", chunk_id="obelisk-1", source_id="gem-guide", source_title="GEM guide",
+            source_url="https://example.test/gem-guide", locale="en",
+            excerpt="The Hanging Obelisk is displayed at the museum entrance.",
+            approval_status="public_approved", museum_scope="gem",
+        ),
+    )
+
+    response = await TourPlanner.enrich_stop_reasons(
+        TourPlanner.plan([authored], request),
+        retrieval=RetrievalEngine(evidence), locale="en", environment="public",
+    )
+
+    assert response.tour is not None
+    assert [(stop.order, stop.place_id) for stop in response.tour.stops] == [(1, "hall"), (2, "obelisk")]
+    assert [stop.reason for stop in response.tour.stops] == [item.excerpt for item in evidence]
+    assert all(stop.evidence for stop in response.tour.stops)
+
+
+@pytest.mark.asyncio
+async def test_enrichment_uses_authored_place_id_and_marks_unavailable_location() -> None:
+    request = TourPlanningRequest(
+        request_id="request-1", trace_id="trace-1", locale="en", time_minutes=45, interests=("history",)
+    )
+    authored = AuthoredTour(
+        tour_id="t-001", name="History tour", duration_minutes=45, interests=("history",),
+        stops=(AuthoredStop("place-42", "A name that does not occur in the evidence"),),
+    )
+    evidence = EvidenceItem(
+        content_id="content-42", chunk_id="chunk-42", source_id="source-42", source_title="Approved source",
+        source_url="https://example.test/source", locale="en", excerpt="Approved description for this place.",
+        approval_status="public_approved", museum_scope="gem", place_id="place-42",
+    )
+
+    response = await TourPlanner.enrich_stop_reasons(
+        TourPlanner.plan([authored], request),
+        retrieval=RetrievalEngine([evidence]),
+        locale="en",
+        environment="public",
+        location_statuses={"place-42": "unavailable"},
+    )
+
+    assert response.tour is not None
+    assert response.tour.stops[0].reason == "Approved description for this place."
+    assert response.tour.stops[0].evidence[0].content_id == "content-42"
+    assert response.tour.stops[0].location_status == "unavailable"

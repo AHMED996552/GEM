@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 Locale = Literal["ar", "en"]
+CharacterId = Literal["khufu", "ahmose-i", "cleopatra-vii"]
 
 
 class ChatRequest(BaseModel):
@@ -17,8 +18,20 @@ class ChatRequest(BaseModel):
 
     request_id: UUID
     conversation_id: UUID | None = None
+    conversation_context: list["ChatContextMessage"] = Field(default_factory=list, max_length=20)
     locale: Locale
     message: str = Field(min_length=1)
+    character_id: CharacterId | None = None
+
+
+class ChatContextMessage(BaseModel):
+    """Client-supplied prior turn included to continue an ephemeral chat."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    role: Literal["visitor", "concierge", "specialist"]
+    content: str = Field(min_length=1, max_length=4000)
+    specialist: str | None = Field(default=None, max_length=80)
 
 
 class ErrorBody(BaseModel):
@@ -33,4 +46,5 @@ class ErrorResponse(BaseModel):
     """Error envelope required by the UC-05 public contract."""
 
     request_id: UUID | None = None
+    trace_id: UUID | None = None
     error: ErrorBody

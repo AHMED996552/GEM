@@ -1019,6 +1019,16 @@ CREATE TABLE idempotency_keys (
 );
 CREATE INDEX ix_idempotency_expires ON idempotency_keys(expires_at);
 
+-- Shared UC-05 visitor rate limiting. Visitor keys are SHA-256 hashes, not raw session IDs or IPs.
+CREATE TABLE chat_rate_limit_events (
+    visitor_key_hash char(64) NOT NULL,
+    occurred_at       timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX ix_chat_rate_limit_visitor_time
+    ON chat_rate_limit_events(visitor_key_hash, occurred_at);
+CREATE INDEX ix_chat_rate_limit_event_time
+    ON chat_rate_limit_events(occurred_at);
+
 CREATE FUNCTION purge_expired_short_lived() RETURNS integer AS $$
 DECLARE n integer; k integer;
 BEGIN
@@ -1026,6 +1036,8 @@ BEGIN
     DELETE FROM auth_states         WHERE expires_at < now();  GET DIAGNOSTICS k = ROW_COUNT; n := n + k;
     DELETE FROM confirmation_tokens WHERE expires_at < now();  GET DIAGNOSTICS k = ROW_COUNT; n := n + k;
     DELETE FROM idempotency_keys    WHERE expires_at < now();  GET DIAGNOSTICS k = ROW_COUNT; n := n + k;
+    DELETE FROM chat_rate_limit_events WHERE occurred_at < now() - interval '1 day';
+    GET DIAGNOSTICS k = ROW_COUNT; n := n + k;
     RETURN n;
 END;
 $$ LANGUAGE plpgsql;

@@ -9,6 +9,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable, Literal, Sequence
 
+from app.contracts.retrieval import Environment, EvidenceItem
+from app.retrieval import RetrievalEngine
+
 
 @dataclass(frozen=True)
 class AuthoredStop:
@@ -57,7 +60,20 @@ class TourPlanningRequest:
     locale: str
     time_minutes: int | None
     interests: tuple[str, ...]
+    deadline_ms: int = 5000
     conversation: tuple[ConversationMessage, ...] = ()
+
+    def to_contract(self) -> dict[str, object]:
+        """Serialize the Section 10.2 specialist request shape."""
+        return {
+            "contract_version": "1.0",
+            "request_id": self.request_id,
+            "trace_id": self.trace_id,
+            "locale": self.locale,
+            "deadline_ms": self.deadline_ms,
+            "specialist": "tour_planner",
+            "data": {"time_minutes": self.time_minutes, "interest": list(self.interests)},
+        }
 
 
 @dataclass(frozen=True)
@@ -68,7 +84,8 @@ class PlannedStop:
     place_id: str
     name: str
     reason: str | None = None
-    evidence: tuple[object, ...] = ()
+    evidence: tuple[EvidenceItem, ...] = ()
+    location_status: Literal["approved", "unavailable"] | None = None
 
 
 @dataclass(frozen=True)
@@ -98,6 +115,43 @@ class TourPlanningResponse:
     tour: TourPlan | None = None
     clarify_fields: tuple[Literal["time", "interest"], ...] = ()
     available_durations: tuple[int, ...] = ()
+
+    def to_contract(self) -> dict[str, object]:
+        """Serialize the Section 10.2 specialist response shape."""
+        source_ids = tuple(
+            dict.fromkeys(
+                evidence.source_id
+                for stop in (self.tour.stops if self.tour else ())
+                for evidence in stop.evidence
+            )
+        )
+        return {
+            "contract_version": self.contract_version,
+            "request_id": self.request_id,
+            "trace_id": self.trace_id,
+            "specialist": self.specialist,
+            "status": self.status,
+            "data": None if self.tour is None else {
+                "tour_id": self.tour.tour_id,
+                "name": self.tour.name,
+                "stops": [
+                    {
+                        "order": stop.order,
+                        "place_id": stop.place_id,
+                        "name": stop.name,
+                        "reason": stop.reason,
+                        "evidence": [
+                            {"content_id": item.content_id, "chunk_id": item.chunk_id, "locale": item.locale}
+                            for item in stop.evidence
+                        ],
+                    }
+                    for stop in self.tour.stops
+                ],
+            },
+            "citations": [],
+            "provenance": {"source_ids": list(source_ids), "approval_status": "approved" if source_ids else None},
+            "error": None,
+        }
 
 
 def _normalise_interest(value: str) -> str:
@@ -229,6 +283,61 @@ class TourPlanner:
                     for index, stop in enumerate(selected.stops, start=1)
                 ),
             ),
+        )
+
+    @staticmethod
+    async def enrich_stop_reasons(
+        response: TourPlanningResponse,
+        *,
+        retrieval: RetrievalEngine,
+        locale: str,
+        environment: Environment,
+        location_statuses: dict[str, Literal["approved", "unavailable"]] | None = None,
+    ) -> TourPlanningResponse:
+        """Attach only approved, directly retrieved descriptions to authored stops.
+
+        The authored itinerary itself is immutable: its IDs and order never
+        change. A missing evidence match deliberately leaves that stop without
+        a reason, allowing the API boundary to qualify the response instead of
+        inventing an explanation.
+        """
+        if response.status != "ok" or response.tour is None:
+            return response
+
+        enriched_stops: list[PlannedStop] = []
+        for stop in response.tour.stops:
+            retrieved = await retrieval.retrieve_for_place(
+                stop.place_id,
+                locale=locale,
+                environment=environment,
+                top_k=2,
+            )
+            evidence: tuple[EvidenceItem, ...] = retrieved.evidence
+            enriched_stops.append(
+                PlannedStop(
+                    order=stop.order,
+                    place_id=stop.place_id,
+                    name=stop.name,
+                    reason=evidence[0].excerpt if evidence else None,
+                    evidence=evidence,
+                    location_status=(location_statuses or {}).get(stop.place_id),
+                )
+            )
+
+        return TourPlanningResponse(
+            contract_version=response.contract_version,
+            request_id=response.request_id,
+            trace_id=response.trace_id,
+            specialist=response.specialist,
+            status=response.status,
+            message=response.message,
+            tour=TourPlan(
+                tour_id=response.tour.tour_id,
+                name=response.tour.name,
+                stops=tuple(enriched_stops),
+            ),
+            clarify_fields=response.clarify_fields,
+            available_durations=response.available_durations,
         )
 
     @staticmethod

@@ -27,6 +27,9 @@ class EvidenceItem(BaseModel):
     excerpt: str
     approval_status: ApprovalStatus
     museum_scope: str
+    # Set for place-bound content so tour reasons can be retrieved by the
+    # authored stop's ID rather than an unsafe name-text match.
+    place_id: str | None = None
     era_id: str | None = None
     similarity: float = 1.0
 

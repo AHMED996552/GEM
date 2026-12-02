@@ -1,5 +1,5 @@
 """GEM Backend FastAPI Application entry point."""
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -14,7 +14,7 @@ from app.api.speech import router as speech_router
 from app.api.tours import router as tours_router
 from app.config import settings
 from app.contracts.chat import ErrorBody, ErrorResponse
-from app.logging import setup_logging
+from app.logging import ChatTraceEvent, setup_logging, write_chat_trace
 
 
 def create_app() -> FastAPI:
@@ -36,14 +36,29 @@ def create_app() -> FastAPI:
             return JSONResponse(status_code=422, content={"detail": exc.errors()})
 
         body = exc.body if isinstance(exc.body, dict) else {}
+        trace_id = uuid4()
         try:
             request_id = UUID(str(body.get("request_id")))
         except (TypeError, ValueError, AttributeError):
             request_id = None
+        message = body.get("message")
+        write_chat_trace(
+            ChatTraceEvent(
+                request_id=str(request_id) if request_id else "unavailable",
+                trace_id=str(trace_id),
+                message_length=len(message) if isinstance(message, str) else 0,
+                plan=(),
+                guard_decision=None,
+                guard_reason_code=None,
+                status=None,
+                error_code="invalid_input",
+            )
+        )
         return JSONResponse(
             status_code=422,
             content=ErrorResponse(
                 request_id=request_id,
+                trace_id=trace_id,
                 error=ErrorBody(
                     code="invalid_input",
                     message="Request contains missing or invalid fields.",
