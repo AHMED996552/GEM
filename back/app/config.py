@@ -11,6 +11,11 @@ class Settings(BaseSettings):
     host: str = "0.0.0.0"
     port: int = 8000
     database_url: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/gem_db"
+    max_chat_message_length: int = 1000
+    idempotency_window_seconds: int = 600
+    content_environment: str = "public"
+    chat_rate_limit_per_minute: int = 20
+    max_nearby_places: int = 5
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
