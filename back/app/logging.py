@@ -34,6 +34,21 @@ class ChatTraceEvent:
     error_code: str | None
 
 
+@dataclass(frozen=True)
+class ProviderFailureEvent:
+    """Safe operational signal for a generation failure, without provider payloads."""
+
+    request_id: str
+    trace_id: str
+    provider: str
+    error_code: Literal["timeout", "provider_error"]
+
+
 def write_chat_trace(event: ChatTraceEvent) -> None:
     """Emit exactly the whitelisted structured fields as one log event."""
     logger.info("chat_trace %s", json.dumps(asdict(event), separators=(",", ":"), sort_keys=True))
+
+
+def write_provider_failure(event: ProviderFailureEvent) -> None:
+    """Emit only a categorical provider failure; omit secrets, prompts, and output."""
+    logger.warning("provider_failure %s", json.dumps(asdict(event), separators=(",", ":"), sort_keys=True))

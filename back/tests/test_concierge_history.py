@@ -9,6 +9,7 @@ from app.specialists.era_historian import EraHistorian
 from app.specialists.map_explorer import MapExplorer
 from app.specialists.character_guide import CharacterGuide
 from app.specialists.tour_planner import AuthoredStop, AuthoredTour
+from app.seed_content import approved_seed_evidence
 
 
 def _historian() -> EraHistorian:
@@ -162,7 +163,9 @@ async def test_compound_ambiguous_place_preserves_both_calls_and_clarifies():
 
 @pytest.mark.asyncio
 async def test_selected_character_calls_only_character_guide():
-    result = await Concierge(_historian(), character_guide=CharacterGuide()).process_request(
+    result = await Concierge(
+        _historian(), character_guide=CharacterGuide(RetrievalEngine(approved_seed_evidence()))
+    ).process_request(
         "Tell me about your pyramid.", locale="en", environment="public", character_id="khufu"
     )
 
@@ -202,3 +205,36 @@ async def test_tour_missing_interest_or_time_calls_no_specialist_and_clarifies()
     assert result.intent == "tour"
     assert result.status == "clarify"
     assert result.plan == ()
+
+
+@pytest.mark.asyncio
+async def test_tour_clarification_reports_known_time_and_only_missing_interest():
+    result = await Concierge(_historian()).process_request(
+        "I want a tour for 60 minutes.", locale="en", environment="public"
+    )
+
+    assert result.status == "clarify"
+    assert result.tour_known_time_minutes == 60
+    assert result.tour_known_interests == ()
+    assert result.tour_missing == ("interest",)
+
+
+@pytest.mark.asyncio
+async def test_tour_clarification_reports_known_interest_and_only_missing_time():
+    result = await Concierge(_historian()).process_request(
+        "I want a tour and I am interested in history.", locale="en", environment="public"
+    )
+
+    assert result.status == "clarify"
+    assert result.tour_known_time_minutes is None
+    assert result.tour_known_interests == ("history",)
+    assert result.tour_missing == ("time",)
+
+
+@pytest.mark.asyncio
+async def test_tour_clarification_reports_both_missing_when_nothing_is_known():
+    result = await Concierge(_historian()).process_request(
+        "I want a tour.", locale="en", environment="public"
+    )
+
+    assert result.tour_missing == ("time", "interest")

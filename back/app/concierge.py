@@ -8,10 +8,14 @@ from typing import Any, Literal
 from app.composition import ComposedHistoryAnswer, compose_history_answer
 from app.contracts.map_explorer import MapExplorerResult
 from app.contracts.retrieval import Environment, EvidenceItem
+from app.retrieval import RetrievalEngine
 from app.specialists.era_historian import EraHistorian, HistoryRequest
 from app.specialists.map_explorer import MapExplorer
 from app.specialists.character_guide import CharacterGuide
-from app.specialists.tour_planner import AuthoredTour, TourPlanner, TourPlanningRequest, TourPlanningResponse
+from app.specialists.tour_planner import (
+    AuthoredTour, ConversationMessage, TourPlanner, TourPlanningRequest, TourPlanningResponse,
+)
+from app.tour_repository import TourRepository
 
 
 @dataclass(frozen=True)
@@ -33,8 +37,12 @@ class ConciergeResult:
     plan: tuple[SpecialistPlanEntry, ...] = ()
     answer: ComposedHistoryAnswer | None = None
     map_result: MapExplorerResult | None = None
-    character_result: dict[str, Any] | None = None
+    character_result: Any | None = None
     tour_result: TourPlanningResponse | None = None
+    # For a tour clarification: what the visitor already gave and what is still missing.
+    tour_known_time_minutes: int | None = None
+    tour_known_interests: tuple[str, ...] = ()
+    tour_missing: tuple[Literal["time", "interest"], ...] = ()
 
 
 class Concierge:
@@ -51,11 +59,15 @@ class Concierge:
         map_explorer: MapExplorer | None = None,
         character_guide: CharacterGuide | None = None,
         tours: tuple[AuthoredTour, ...] = (),
+        tour_retrieval: RetrievalEngine | None = None,
+        tour_repository: TourRepository | None = None,
     ) -> None:
         self._era_historian = era_historian
         self._map_explorer = map_explorer or MapExplorer()
         self._character_guide = character_guide or CharacterGuide()
         self._tours = tours
+        self._tour_retrieval = tour_retrieval
+        self._tour_repository = tour_repository
 
     @classmethod
     def _is_history_question(cls, query: str) -> bool:
@@ -88,8 +100,13 @@ class Concierge:
         return None
 
     @staticmethod
-    def _tour_criteria(query: str) -> tuple[int | None, tuple[str, ...]]:
-        """Extract only explicit time and interest slots for deterministic tour routing."""
+    def _tour_criteria(
+        query: str,
+        *,
+        interest_vocabulary: tuple[str, ...] = (),
+        visitor_turns: tuple[str, ...] = (),
+    ) -> tuple[int | None, tuple[str, ...]]:
+        """Extract explicit criteria, including a bare reply matching tour interests."""
         normalized = " ".join(query.casefold().split())
         match = re.search(r"\b(\d+)\s*(minutes?|mins?|hours?|hrs?)\b", normalized)
         if match is None:
@@ -98,11 +115,24 @@ class Concierge:
             minutes = int(match.group(1)) * (60 if match.group(2).startswith(("hour", "hr")) else 1)
         interest_match = re.search(r"(?:interested in|interest(?:ed)? is)\s+(.+?)(?:[?.!]|$)", normalized)
         if interest_match is None:
-            interests: tuple[str, ...] = ()
+            interests = ()
         else:
             interests = tuple(
                 value.strip() for value in re.split(r",|\band\b", interest_match.group(1)) if value.strip()
             )
+        if not interests and interest_vocabulary:
+            known = {
+                " ".join(value.casefold().replace("_", " ").replace("-", " ").split()): value
+                for value in interest_vocabulary
+            }
+            for turn in reversed(visitor_turns or (query,)):
+                candidate = " ".join(turn.casefold().strip().rstrip("?.!؟").split())
+                candidate = candidate.removeprefix("i like ").removeprefix("i am interested in ")
+                candidate = candidate.removeprefix("i'm interested in ").removeprefix("interested in ")
+                candidate = " ".join(candidate.replace("_", " ").replace("-", " ").split())
+                if candidate in known:
+                    interests = (known[candidate],)
+                    break
         return minutes, interests
 
     async def process_request(
@@ -114,32 +144,90 @@ class Concierge:
         museum_scope: str = "gem",
         era_id: str | None = None,
         character_id: str | None = None,
+        request_id: str = "concierge-routing",
+        trace_id: str = "concierge-routing",
+        conversation: tuple[ConversationMessage, ...] = (),
     ) -> ConciergeResult:
         """Route only the specialists prescribed by Appendix A.4; they never call one another."""
         if character_id is not None:
-            character_result = await self._character_guide.answer(query)
+            character_result = await self._character_guide.answer(
+                query, character_id=character_id, locale=locale, environment=environment
+            )
+            specialist_status: Literal["ok", "not_found"] = (
+                "ok" if character_result.status in ("ok", "out_of_era") else "not_found"
+            )
             return ConciergeResult(
                 intent="character_chat",
-                status="ok",
-                plan=(SpecialistPlanEntry(specialist="character_guide", status="ok"),),
+                status="ok" if character_result.status in ("ok", "out_of_era") else "not_found",
+                plan=(SpecialistPlanEntry(specialist="character_guide", status=specialist_status),),
                 character_result=character_result,
             )
 
         normalized_query = " ".join(query.casefold().split())
-        if "tour" in normalized_query:
-            time_minutes, interests = self._tour_criteria(query)
+        is_tour_clarification_reply = any(
+            message.role == "concierge"
+            and "tour" in message.content.casefold()
+            and ("interest" in message.content.casefold() or "time" in message.content.casefold())
+            for message in conversation
+        )
+        if "tour" in normalized_query or is_tour_clarification_reply:
+            visitor_turns = tuple(
+                message.content for message in conversation if message.role == "visitor"
+            ) + (query,)
+            tours = (
+                await self._tour_repository.list_tours(locale=locale)
+                if self._tour_repository is not None
+                else self._tours
+            )
+            vocabulary = tuple(dict.fromkeys(
+                interest for tour in tours for interest in tour.interests
+            ))
+            time_minutes, interests = self._tour_criteria(
+                " ".join(visitor_turns),
+                interest_vocabulary=vocabulary,
+                visitor_turns=visitor_turns,
+            )
             if time_minutes is None or not interests:
-                return ConciergeResult(intent="tour", status="clarify")
+                missing: list[Literal["time", "interest"]] = []
+                if time_minutes is None:
+                    missing.append("time")
+                if not interests:
+                    missing.append("interest")
+                return ConciergeResult(
+                    intent="tour",
+                    status="clarify",
+                    tour_known_time_minutes=time_minutes,
+                    tour_known_interests=interests,
+                    tour_missing=tuple(missing),
+                )
             tour_result = TourPlanner.plan(
-                self._tours,
+                tours,
                 TourPlanningRequest(
-                    request_id="concierge-routing",
-                    trace_id="concierge-routing",
+                    request_id=request_id,
+                    trace_id=trace_id,
                     locale=locale,
                     time_minutes=time_minutes,
                     interests=interests,
+                    conversation=conversation + (ConversationMessage("visitor", query),),
                 ),
             )
+            if self._tour_retrieval is not None:
+                location_statuses = (
+                    await self._tour_repository.location_statuses(
+                        tuple(stop.place_id for stop in tour_result.tour.stops),
+                        locale=locale,
+                        environment=environment,
+                    )
+                    if self._tour_repository is not None and tour_result.tour is not None
+                    else None
+                )
+                tour_result = await TourPlanner.enrich_stop_reasons(
+                    tour_result,
+                    retrieval=self._tour_retrieval,
+                    locale=locale,
+                    environment=environment,
+                    location_statuses=location_statuses,
+                )
             plan_status: Literal["ok", "not_found"] = "ok" if tour_result.status == "ok" else "not_found"
             return ConciergeResult(
                 intent="tour",

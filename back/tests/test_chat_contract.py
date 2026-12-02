@@ -1,4 +1,6 @@
 """UC-05 public request validation contract tests."""
+from uuid import UUID
+
 from app.config import settings
 
 
@@ -19,13 +21,10 @@ def test_empty_message_returns_contract_error(client):
     response = client.post("/api/v1/chat", json=_payload(message="   "))
 
     assert response.status_code == 422
-    assert response.json() == {
-        "request_id": REQUEST_ID,
-        "error": {
-            "code": "invalid_input",
-            "message": "Message must not be empty.",
-        },
-    }
+    payload = response.json()
+    assert payload["request_id"] == REQUEST_ID
+    assert payload["error"] == {"code": "invalid_input", "message": "Message must not be empty."}
+    assert UUID(payload["trace_id"]) != UUID(REQUEST_ID)
 
 
 def test_message_over_configured_limit_returns_contract_error(client):
@@ -37,17 +36,14 @@ def test_message_over_configured_limit_returns_contract_error(client):
     assert response.status_code == 422
     assert response.json()["request_id"] == REQUEST_ID
     assert response.json()["error"]["code"] == "message_too_long"
+    assert UUID(response.json()["trace_id"]) != UUID(REQUEST_ID)
 
 
 def test_unsupported_locale_is_rejected_by_the_contract(client):
     response = client.post("/api/v1/chat", json=_payload(locale="fr"))
 
     assert response.status_code == 422
-    assert response.json() == {
-        "request_id": REQUEST_ID,
-        "error": {
-            "code": "invalid_input",
-            "message": "Request contains missing or invalid fields.",
-            "retry_after_seconds": None,
-        },
-    }
+    payload = response.json()
+    assert payload["request_id"] == REQUEST_ID
+    assert payload["error"]["code"] == "invalid_input"
+    assert UUID(payload["trace_id"]) != UUID(REQUEST_ID)

@@ -1,33 +1,73 @@
 """Public API boundary for Concierge chat requests."""
 from collections.abc import AsyncGenerator
+from typing import Literal
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Request, status
 from fastapi.responses import JSONResponse
 
 from app.concierge import Concierge
+from app.composition import Claim, compose_llm_history_candidate, compose_llm_translation
 from app.config import settings
 from app.contracts.chat import ChatRequest, ErrorBody, ErrorResponse
 from app.guard import Guard, InputGuardResult
 from app.fallback import FallbackHandler
 from app.idempotency import IdempotencyState, PostgresIdempotencyStore, StoredResponse
-from app.logging import ChatTraceEvent, write_chat_trace
-from app.retrieval import RetrievalEngine
-from app.rate_limit import SlidingWindowRateLimiter
+from app.logging import ChatTraceEvent, ProviderFailureEvent, write_chat_trace, write_provider_failure
+from app.llm import LLMClient
+from app.retrieval import PostgresRetrievalEngine, RetrievalEngine
+from app.rate_limit import PostgresSlidingWindowRateLimiter, SlidingWindowRateLimiter
 from app.seed_content import approved_seed_evidence
 from app.specialists.era_historian import EraHistorian
+from app.specialists.character_guide import CharacterGuide
+from app.specialists.tour_planner import ConversationMessage
+from app.tour_repository import InMemoryTourRepository, PostgresTourRepository
 
 router = APIRouter(prefix="/api/v1", tags=["chat"])
+# In-memory adapter is retained for isolated unit/API tests; production injects PostgreSQL below.
 rate_limiter = SlidingWindowRateLimiter(limit=settings.chat_rate_limit_per_minute, window_seconds=60)
 
+CHARACTER_METADATA = {
+    "khufu": {"id": "khufu", "name": "Khufu", "label": "role-play", "era": "Old Kingdom"},
+    "ahmose-i": {"id": "ahmose-i", "name": "Ahmose I", "label": "role-play", "era": "Early New Kingdom"},
+    "cleopatra-vii": {"id": "cleopatra-vii", "name": "Cleopatra VII", "label": "role-play", "era": "Ptolemaic Period"},
+}
 
-def get_concierge() -> Concierge:
-    """Build the current Concierge adapter from the source-backed starter corpus."""
-    return Concierge(EraHistorian(RetrievalEngine(approved_seed_evidence())))
+
+async def get_concierge() -> AsyncGenerator[Concierge, None]:
+    """Build Concierge with the configured seed or PostgreSQL retrieval adapter."""
+    if settings.content_retrieval_backend == "seed":
+        retrieval = RetrievalEngine(approved_seed_evidence())
+        yield Concierge(
+            EraHistorian(retrieval),
+            character_guide=CharacterGuide(retrieval),
+            tour_retrieval=retrieval,
+            tour_repository=InMemoryTourRepository(),
+        )
+        return
+
+    from app.db import get_db_session
+
+    async for session in get_db_session():
+        retrieval = PostgresRetrievalEngine(session)
+        yield Concierge(
+            EraHistorian(retrieval),
+            character_guide=CharacterGuide(retrieval),
+            tour_retrieval=retrieval,
+            tour_repository=PostgresTourRepository(session),
+        )
 
 
-def provider_is_available() -> bool:
-    """Provider port seam; a real LLM adapter will own this health check later."""
-    return True
+def provider_is_available(llm_client: LLMClient | None = None) -> bool:
+    """Report configuration readiness without sending a health-check request."""
+    if not settings.llm_generation_enabled:
+        return True
+    return (llm_client or LLMClient()).is_configured
+
+
+def get_llm_client() -> LLMClient:
+    """Provide the configured candidate generator; it is used only when enabled."""
+    return LLMClient()
 
 
 async def get_idempotency_store() -> AsyncGenerator[PostgresIdempotencyStore, None]:
@@ -36,6 +76,18 @@ async def get_idempotency_store() -> AsyncGenerator[PostgresIdempotencyStore, No
 
     async for session in get_db_session():
         yield PostgresIdempotencyStore(session, window_seconds=settings.idempotency_window_seconds)
+
+
+async def get_rate_limit_store() -> AsyncGenerator[PostgresSlidingWindowRateLimiter, None]:
+    """Share the visitor request window across application instances in PostgreSQL."""
+    from app.db import get_db_session
+
+    async for session in get_db_session():
+        yield PostgresSlidingWindowRateLimiter(
+            session,
+            limit=settings.chat_rate_limit_per_minute,
+            window_seconds=60,
+        )
 
 
 @router.get("/health")
@@ -47,23 +99,46 @@ async def chat_health() -> dict[str, str]:
 def _contract_error(
     request: ChatRequest,
     *,
+    trace_id: UUID,
     code: str,
     message: str,
 ) -> JSONResponse:
+    write_chat_trace(
+        ChatTraceEvent(
+            request_id=str(request.request_id),
+            trace_id=str(trace_id),
+            message_length=len(request.message),
+            plan=(),
+            guard_decision=None,
+            guard_reason_code=None,
+            status=None,
+            error_code=code,
+        )
+    )
     return JSONResponse(
         status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         content=ErrorResponse(
             request_id=request.request_id,
+            trace_id=trace_id,
             error=ErrorBody(code=code, message=message),
         ).model_dump(mode="json", exclude_none=True),
     )
 
 
-def _error_content(request: ChatRequest, *, code: str, message: str) -> dict[str, object]:
+def _error_content(
+    request: ChatRequest, *, trace_id: UUID, code: str, message: str
+) -> dict[str, object]:
     return ErrorResponse(
         request_id=request.request_id,
+        trace_id=trace_id,
         error=ErrorBody(code=code, message=message),
     ).model_dump(mode="json", exclude_none=True)
+
+
+def _attach_trace_id(response: StoredResponse, trace_id: UUID) -> StoredResponse:
+    """Attach the server-generated correlation ID to this response."""
+    response.content["trace_id"] = str(trace_id)
+    return response
 
 
 def _rate_limit_key(request: Request) -> str:
@@ -116,10 +191,85 @@ def _guard_response(request: ChatRequest, result: InputGuardResult) -> StoredRes
     )
 
 
-def _history_response(request: ChatRequest, result) -> StoredResponse:
+async def _history_response(
+    request: ChatRequest, result, llm_client: LLMClient, *, trace_id: UUID
+) -> StoredResponse:
     """Serialize the composed history result after its provenance check."""
     assert result.answer is not None
-    safety = Guard.check_output_safety(result.answer.text)
+    answer = result.answer
+    provider_failed = False
+    if (
+        settings.llm_translation_enabled
+        and answer.decision == "qualify"
+        and not answer.claims
+        and result.evidence
+        and request.locale == "ar"
+    ):
+        if not llm_client.is_configured:
+            return StoredResponse(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                content=_error_content(
+                    request,
+                    trace_id=trace_id,
+                    code="service_unavailable",
+                    message="The Concierge is temporarily unavailable. Try again later.",
+                ),
+            )
+        translation_provider_failed = False
+
+        def log_translation_provider_failure(error_code: Literal["timeout", "provider_error"]) -> None:
+            nonlocal translation_provider_failed
+            translation_provider_failed = True
+            write_provider_failure(
+                ProviderFailureEvent(
+                    request_id=str(request.request_id),
+                    trace_id=str(trace_id),
+                    provider=llm_client.provider,
+                    error_code=error_code,
+                )
+            )
+
+        translated = await compose_llm_translation(
+            result.evidence,
+            locale=request.locale,
+            generator=llm_client,
+            on_provider_failure=log_translation_provider_failure,
+        )
+        if translated is not None:
+            answer = translated
+        elif translation_provider_failed:
+            return StoredResponse(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                content=_error_content(
+                    request,
+                    trace_id=trace_id,
+                    code="service_unavailable",
+                    message="The Concierge is temporarily unavailable. Try again later.",
+                ),
+            )
+    if settings.llm_generation_enabled and llm_client.is_configured:
+        candidate_provider_failed = False
+
+        def log_candidate_provider_failure(error_code: Literal["timeout", "provider_error"]) -> None:
+            nonlocal candidate_provider_failed
+            candidate_provider_failed = True
+            write_provider_failure(
+                ProviderFailureEvent(
+                    request_id=str(request.request_id),
+                    trace_id=str(trace_id),
+                    provider=llm_client.provider,
+                    error_code=error_code,
+                )
+            )
+
+        answer = await compose_llm_history_candidate(
+            answer,
+            result.evidence,
+            generator=llm_client,
+            on_provider_failure=log_candidate_provider_failure,
+        )
+        provider_failed = provider_failed or candidate_provider_failed
+    safety = Guard.check_output_safety(answer.text)
     if safety.decision == "block":
         return _blocked_output_response(request, safety.reason_code)
     return StoredResponse(
@@ -128,11 +278,14 @@ def _history_response(request: ChatRequest, result) -> StoredResponse:
             "contract_version": "1.0",
             "request_id": str(request.request_id),
             "trace_id": str(request.request_id),
-            "status": "ok",
+            "status": "degraded" if provider_failed else "ok",
             "answer": {
-                "text": result.answer.text,
+                "text": (
+                    f"{answer.text}\n\nThe Concierge is temporarily limited. Please try again."
+                    if provider_failed else answer.text
+                ),
                 "locale": request.locale,
-                "translation_status": result.answer.translation_status,
+                "translation_status": answer.translation_status,
             },
             "citations": [
                 {
@@ -141,18 +294,18 @@ def _history_response(request: ChatRequest, result) -> StoredResponse:
                     "source_url": citation.source_url,
                     "locale": citation.locale,
                 }
-                for citation in result.answer.citations
+                for citation in answer.citations
             ],
             "guard": {
-                "decision": result.answer.decision,
-                "reason_code": result.answer.reason_code,
+                "decision": answer.decision,
+                "reason_code": answer.reason_code,
             },
             "trace": {
                 "plan": [
                     {"specialist": entry.specialist, "status": entry.status} for entry in result.plan
                 ]
             },
-            "proposed_actions": [],
+            "proposed_actions": [{"type": "retry"}] if provider_failed else [],
         },
     )
 
@@ -328,10 +481,37 @@ def _compound_response(request: ChatRequest, result) -> StoredResponse:
     )
 
 
+def _tour_clarification_text(result, *, locale: str = "en") -> str:
+    """Ask only for the missing tour criterion, keeping what the visitor already said.
+
+    The wording keeps "tour" plus "time" or "interest" so the Concierge can
+    recognise the visitor's next message as the reply to this question.
+    """
+    missing = tuple(result.tour_missing)
+    known_time = result.tour_known_time_minutes
+    known_interests = tuple(result.tour_known_interests)
+    if locale == "ar":
+        if missing == ("interest",) and known_time is not None:
+            return f"حسنًا، لديك {known_time} دقيقة للجولة. ما الموضوعات التي تهمك؟"
+        if missing == ("time",) and known_interests:
+            interests = "، ".join(known_interests)
+            return f"حسنًا، أنت مهتم بـ {interests}. كم من الوقت لديك للجولة؟"
+        return "كم من الوقت لديك للجولة، وما الموضوعات التي تهمك؟"
+    if missing == ("interest",) and known_time is not None:
+        return f"Got it, {known_time} minutes for your tour. What interests you?"
+    if missing == ("time",) and known_interests:
+        return (
+            f"Got it, you are interested in {', '.join(known_interests)}. "
+            "How much time do you have for your tour?"
+        )
+    return "Please tell me how much time you have and what interests you for a tour."
+
+
 def _tour_response(request: ChatRequest, result) -> StoredResponse:
-    """Expose an authored itinerary without inventing the not-yet-built stop reasons."""
+    """Expose authored stops, qualifying only when approved evidence is missing."""
+    citations: list[dict[str, str]] = []
     if result.status == "clarify":
-        text = "Please tell me how much time you have and what interests you for a tour."
+        text = _tour_clarification_text(result, locale=request.locale)
         decision, reason_code, tour, response_status = "clarify", "needs_clarification", None, "ok"
     else:
         assert result.tour_result is not None
@@ -342,19 +522,76 @@ def _tour_response(request: ChatRequest, result) -> StoredResponse:
             decision, reason_code, tour, response_status = "qualify", "not_supported", None, "ok"
         else:
             assert planner_result.tour is not None
+            claims = tuple(
+                Claim(
+                    claim_id=f"tour-stop-{stop.order}",
+                    text=stop.reason,
+                    evidence_ids=tuple(item.chunk_id for item in stop.evidence),
+                )
+                for stop in planner_result.tour.stops
+                if stop.reason is not None
+            )
+            evidence = tuple(item for stop in planner_result.tour.stops for item in stop.evidence)
+            provenance = Guard.check_provenance(claims, evidence)
+            allowed_claims = set(provenance.allowed_claim_ids)
             tour = {
                 "tour_id": planner_result.tour.tour_id,
                 "name": planner_result.tour.name,
                 "stops": [
-                    {"order": stop.order, "place_id": stop.place_id, "name": stop.name, "reason": None}
+                    {
+                        "order": stop.order,
+                        "place_id": stop.place_id,
+                        "name": stop.name,
+                        "reason": (
+                            stop.reason if f"tour-stop-{stop.order}" in allowed_claims else None
+                        ),
+                        "evidence": [
+                            {"content_id": item.content_id, "chunk_id": item.chunk_id, "locale": item.locale}
+                            for item in stop.evidence
+                        ] if f"tour-stop-{stop.order}" in allowed_claims else [],
+                        **({"location_note": "Location is not available."}
+                           if stop.location_status == "unavailable" else {}),
+                    }
                     for stop in planner_result.tour.stops
                 ],
             }
-            text = (
-                f"Here is the {planner_result.tour.name} tour. "
-                "Approved descriptions for these stops are not available yet."
+            all_reasons_supported = bool(planner_result.tour.stops) and all(
+                stop.reason is not None
+                and stop.evidence
+                and f"tour-stop-{stop.order}" in allowed_claims
+                for stop in planner_result.tour.stops
             )
-            decision, reason_code, response_status = "qualify", "not_supported", "partial"
+            if all_reasons_supported:
+                text = f"Here is the {planner_result.tour.name} tour."
+                seen_sources: set[tuple[str, str]] = set()
+                for stop in planner_result.tour.stops:
+                    for evidence in stop.evidence:
+                        source_key = (evidence.source_id, evidence.source_url)
+                        if source_key in seen_sources:
+                            continue
+                        seen_sources.add(source_key)
+                        citations.append(
+                            {
+                                "citation_id": f"c{len(citations) + 1}",
+                                "title": evidence.source_title,
+                                "source_url": evidence.source_url,
+                                "locale": evidence.locale,
+                            }
+                        )
+                decision, reason_code, response_status = "allow", "supported", "ok"
+            else:
+                notes = []
+                for stop in planner_result.tour.stops:
+                    if stop.reason is None or f"tour-stop-{stop.order}" not in allowed_claims:
+                        notes.append(f"No approved description is available for {stop.name}.")
+                    if stop.location_status == "unavailable":
+                        notes.append(f"The location of {stop.name} is not available.")
+                text = f"Here is the {planner_result.tour.name} tour. " + " ".join(notes)
+                decision, reason_code, response_status = "qualify", "not_supported", "partial"
+
+    safety = Guard.check_output_safety(text)
+    if safety.decision == "block":
+        return _blocked_output_response(request, safety.reason_code)
 
     return StoredResponse(
         status_code=status.HTTP_200_OK,
@@ -364,11 +601,73 @@ def _tour_response(request: ChatRequest, result) -> StoredResponse:
             "trace_id": str(request.request_id),
             "status": response_status,
             "answer": {"text": text, "locale": request.locale, "translation_status": "original"},
-            "citations": [],
+            "citations": citations,
             "guard": {"decision": decision, "reason_code": reason_code},
             "trace": {"plan": [{"specialist": entry.specialist, "status": entry.status} for entry in result.plan]},
             "proposed_actions": [],
             "tour": tour,
+        },
+    )
+
+
+def _character_response(request: ChatRequest, result) -> StoredResponse:
+    """Expose a sourced in-era character response, or an honest partial state."""
+    assert request.character_id is not None
+    assert result.character_result is not None
+    character = CHARACTER_METADATA[request.character_id]
+    guide_result = result.character_result
+    if guide_result.status == "out_of_era":
+        if request.character_id == "khufu":
+            text = (
+                "I am Khufu, and I cannot know about that time. "
+                "I can speak about the Great Pyramid of Giza and my era instead."
+            )
+        elif request.character_id == "ahmose-i":
+            text = (
+                "I am Ahmose I, and I cannot know about that time. "
+                "I can speak about my reign and the Early New Kingdom instead."
+            )
+        else:
+            text = (
+                "I am Cleopatra VII, and I cannot know about that time. "
+                "I can speak about my reign and Ptolemaic Egypt instead."
+            )
+        decision, reason_code, response_status, citations, translation_status = (
+            "redirect", "out_of_era", "ok", [], "original"
+        )
+    elif guide_result.status == "ok" and guide_result.answer is not None:
+        answer = guide_result.answer
+        text = f"Role-play as {character['name']}:\n\n{answer.text}"
+        decision, reason_code, response_status = answer.decision, answer.reason_code, "ok"
+        citations = [
+            {"citation_id": citation.citation_id, "title": citation.title, "source_url": citation.source_url, "locale": citation.locale}
+            for citation in answer.citations
+        ]
+        translation_status = answer.translation_status
+    else:
+        text = (
+            f"You are speaking with {character['name']} in role-play. "
+            "Character answers are not available yet."
+        )
+        decision, reason_code, response_status, citations, translation_status = (
+            "qualify", "not_supported", "partial", [], "original"
+        )
+    safety = Guard.check_output_safety(text)
+    if safety.decision == "block":
+        return _blocked_output_response(request, safety.reason_code)
+    return StoredResponse(
+        status_code=status.HTTP_200_OK,
+        content={
+            "contract_version": "1.0",
+            "request_id": str(request.request_id),
+            "trace_id": str(request.request_id),
+            "status": response_status,
+            "answer": {"text": text, "locale": request.locale, "translation_status": translation_status},
+            "character": {key: value for key, value in character.items() if key != "name"},
+            "citations": citations,
+            "guard": {"decision": decision, "reason_code": reason_code},
+            "trace": {"plan": [{"specialist": entry.specialist, "status": entry.status} for entry in result.plan]},
+            "proposed_actions": [],
         },
     )
 
@@ -378,27 +677,33 @@ async def post_chat(
     request: ChatRequest,
     raw_request: Request,
     concierge: Concierge = Depends(get_concierge),
+    llm_client: LLMClient = Depends(get_llm_client),
+    rate_limit_store: PostgresSlidingWindowRateLimiter = Depends(get_rate_limit_store),
     idempotency_store: PostgresIdempotencyStore = Depends(get_idempotency_store),
 ) -> JSONResponse:
     """Validate the public contract before later Concierge stages are added."""
+    trace_id = uuid4()
     if not request.message.strip():
         return _contract_error(
             request,
+            trace_id=trace_id,
             code="invalid_input",
             message="Message must not be empty.",
         )
     if len(request.message) > settings.max_chat_message_length:
         return _contract_error(
             request,
+            trace_id=trace_id,
             code="message_too_long",
             message="Message exceeds the configured maximum length.",
         )
-    retry_after = rate_limiter.check(_rate_limit_key(raw_request))
+    retry_after = await rate_limit_store.check(_rate_limit_key(raw_request))
     if retry_after is not None:
         response = StoredResponse(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             content=ErrorResponse(
                 request_id=request.request_id,
+                trace_id=trace_id,
                 error=ErrorBody(
                     code="rate_limited",
                     message="Too many requests. Try again later.",
@@ -415,6 +720,7 @@ async def post_chat(
             status_code=status.HTTP_409_CONFLICT,
             content=_error_content(
                 request,
+                trace_id=trace_id,
                 code="duplicate_in_progress",
                 message="This request is already being processed.",
             ),
@@ -425,7 +731,8 @@ async def post_chat(
         response = StoredResponse(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             content=_error_content(
-                request, code="request_id_reused", message="This request ID was already used with a different message."
+                request, trace_id=trace_id, code="request_id_reused",
+                message="This request ID was already used with a different message."
             ),
         )
         _write_trace(request, response)
@@ -436,14 +743,19 @@ async def post_chat(
         return JSONResponse(status_code=stored.status_code, content=stored.content)
 
     guard_result = Guard.check_input(request.message, locale=request.locale)
-    if guard_result.decision != "allow":
-        response = _guard_response(request, guard_result)
+    character_out_of_scope_exception = (
+        request.character_id is not None
+        and guard_result.decision == "redirect"
+        and guard_result.reason_code == "out_of_scope"
+    )
+    if guard_result.decision != "allow" and not character_out_of_scope_exception:
+        response = _attach_trace_id(_guard_response(request, guard_result), trace_id)
         await idempotency_store.complete(request.request_id, response)
         _write_trace(request, response)
         return JSONResponse(status_code=response.status_code, content=response.content)
 
     environment = settings.content_environment if settings.content_environment == "demo" else "public"
-    if not provider_is_available():
+    if settings.llm_generation_enabled and not provider_is_available():
         fallback = await FallbackHandler(concierge).history_fallback(
             request.message, locale=request.locale, environment=environment
         )
@@ -453,10 +765,13 @@ async def post_chat(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 content=_error_content(
                     request,
+                    trace_id=trace_id,
                     code="service_unavailable",
                     message="The Concierge is temporarily unavailable. Try again later.",
                 ),
             )
+        else:
+            _attach_trace_id(response, trace_id)
         await idempotency_store.complete(request.request_id, response)
         _write_trace(request, response)
         return JSONResponse(status_code=response.status_code, content=response.content)
@@ -464,15 +779,28 @@ async def post_chat(
         request.message,
         locale=request.locale,
         environment=environment,
+        character_id=request.character_id,
+        request_id=str(request.request_id),
+        trace_id=str(trace_id),
+        conversation=tuple(
+            ConversationMessage(
+                role=message.role,
+                content=message.content,
+                specialist=message.specialist,
+            )
+            for message in request.conversation_context
+        ),
     )
     if result.intent == "history":
-        response = _history_response(request, result)
+        response = await _history_response(request, result, llm_client, trace_id=trace_id)
     elif result.intent == "location":
         response = _location_response(request, result)
     elif result.intent == "history_and_location":
         response = _compound_response(request, result)
     elif result.intent == "tour":
         response = _tour_response(request, result)
+    elif result.intent == "character_chat":
+        response = _character_response(request, result)
     else:
         response = _guard_response(
             request,
@@ -482,6 +810,7 @@ async def post_chat(
                 answer="I can help with GEM history and museum topics.",
             ),
         )
+    _attach_trace_id(response, trace_id)
     await idempotency_store.complete(request.request_id, response)
     _write_trace(request, response)
     return JSONResponse(status_code=response.status_code, content=response.content)
