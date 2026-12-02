@@ -1,10 +1,8 @@
 import React from 'react'
+import { Chat } from '../features/chat'
+
+import './app.css'
 
 export const App: React.FC = () => {
-  return (
-    <div>
-      <h1>GEM Application</h1>
-      <p>Shared frontend skeleton initialized.</p>
-    </div>
-  )
+  return <Chat />
 }

@@ -1,11 +1,18 @@
-"""Fallback placeholder."""
-from typing import Any, Dict
+"""Static approved-content responses used when the model provider is unavailable."""
+from __future__ import annotations
+
+from app.concierge import Concierge
+from app.contracts.retrieval import Environment
 
 
 class FallbackHandler:
-    """Fallback handler placeholder when specialists or LLM fail."""
+    """Serve only approved static Concierge content; never call a model."""
 
-    async def handle_fallback(self, reason: str) -> Dict[str, Any]:
-        """Return basic fallback response structure."""
-        # TODO: Implement domain-specific fallback responses
-        return {"status": "fallback", "message": "Fallback response placeholder."}
+    def __init__(self, concierge: Concierge) -> None:
+        self._concierge = concierge
+
+    async def history_fallback(
+        self, query: str, *, locale: str, environment: Environment
+    ):
+        """Reuse the deterministic evidence path for a provider-outage fallback."""
+        return await self._concierge.process_request(query, locale=locale, environment=environment)

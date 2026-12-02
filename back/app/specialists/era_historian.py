@@ -1,11 +1,35 @@
-"""Specialist: Era Historian placeholder."""
-from typing import Any, Dict
+"""Era Historian retrieval boundary."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from app.contracts.retrieval import Environment, RetrievalResult
+from app.retrieval import RetrievalEngine
+
+
+@dataclass(frozen=True)
+class HistoryRequest:
+    """The Concierge's read-only request to the Era Historian."""
+
+    query: str
+    locale: str
+    environment: Environment
+    museum_scope: str = "gem"
+    era_id: str | None = None
 
 
 class EraHistorian:
-    """Era historian specialist placeholder."""
+    """Return approved evidence only; drafting is a later specialist stage."""
 
-    async def answer(self, query: str) -> Dict[str, Any]:
-        """Answer historical query placeholder."""
-        # TODO: Implement era historian specialist logic
-        return {"specialist": "era_historian", "response": "Era historian placeholder response"}
+    def __init__(self, retrieval: RetrievalEngine) -> None:
+        self._retrieval = retrieval
+
+    async def retrieve_evidence(self, request: HistoryRequest) -> RetrievalResult:
+        """Retrieve approved, scoped evidence without calling another specialist."""
+        return await self._retrieval.retrieve(
+            request.query,
+            locale=request.locale,
+            environment=request.environment,
+            museum_scope=request.museum_scope,
+            era_id=request.era_id,
+        )
