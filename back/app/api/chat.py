@@ -1,4 +1,5 @@
 """Public API boundary for Concierge chat requests."""
+import asyncio
 from collections.abc import AsyncGenerator
 from typing import Literal
 from uuid import UUID, uuid4
@@ -52,13 +53,24 @@ CHARACTER_METADATA = {
 }
 
 
+async def _character_guide(default_retrieval) -> CharacterGuide:
+    """Character Guide over the configured retrieval: the existing one, or the merged UC-7 corpus."""
+    if settings.character_retrieval_backend != "uc7":
+        return CharacterGuide(default_retrieval)
+    from app.uc7 import corpus as uc7_corpus
+    from app.uc7.factory import get_uc7_engine
+
+    engine = await asyncio.to_thread(get_uc7_engine)     # first call loads the model / indexes; later calls are cached
+    return CharacterGuide(engine, extra_out_of_era=uc7_corpus.out_of_era_for)
+
+
 async def get_concierge() -> AsyncGenerator[Concierge, None]:
     """Build Concierge with the configured seed or PostgreSQL retrieval adapter."""
     if settings.content_retrieval_backend == "seed":
         retrieval = RetrievalEngine(approved_seed_evidence())
         yield Concierge(
             EraHistorian(retrieval),
-            character_guide=CharacterGuide(retrieval),
+            character_guide=await _character_guide(retrieval),
             tour_retrieval=retrieval,
             tour_repository=InMemoryTourRepository(),
             conversation_repository=seed_conversation_repository,
@@ -71,7 +83,7 @@ async def get_concierge() -> AsyncGenerator[Concierge, None]:
         retrieval = PostgresRetrievalEngine(session)
         yield Concierge(
             EraHistorian(retrieval),
-            character_guide=CharacterGuide(retrieval),
+            character_guide=await _character_guide(retrieval),
             tour_retrieval=retrieval,
             tour_repository=PostgresTourRepository(session),
             conversation_repository=PostgresConversationRepository(session),

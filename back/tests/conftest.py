@@ -20,3 +20,13 @@ def client() -> TestClient:
         yield test_client
     app.dependency_overrides.clear()
     rate_limiter.clear()
+
+
+@pytest.fixture(autouse=True)
+def _hermetic_character_settings(monkeypatch):
+    """Tests assume the shipped defaults; a developer's local back/.env (e.g. CHARACTER_RETRIEVAL_BACKEND=uc7) must not change them."""
+    monkeypatch.setattr(settings, "character_retrieval_backend", "seed")
+    monkeypatch.setattr(settings, "content_environment", "public")
+    monkeypatch.setattr(settings, "uc7_embeddings", "none")
+    monkeypatch.setattr(settings, "uc7_dev_index_drafts", False)
+
