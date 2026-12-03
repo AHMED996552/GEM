@@ -1,8 +1,8 @@
 import React from 'react'
-import { Chat } from '../features/chat'
+import { Home } from '../features/home'
 
 import './app.css'
 
 export const App: React.FC = () => {
-  return <Chat />
+  return <Home />
 }
