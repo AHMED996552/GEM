@@ -112,7 +112,13 @@ def test_route_arabic_and_out_of_era(uc7_client):
     assert j["guard"]["decision"] == "redirect" and j["guard"]["reason_code"] == "out_of_era"
 
 
-def test_default_backend_is_unchanged(client):
-    assert settings.character_retrieval_backend == "seed"
+def test_default_setting_is_seed():
+    """The shipped default must stay "seed" (read from the field, so a local back/.env cannot change this test)."""
+    from app.config import Settings
+    assert Settings.model_fields["character_retrieval_backend"].default == "seed"
+
+
+def test_seed_backend_behaviour_is_unchanged(client, monkeypatch):
+    monkeypatch.setattr(settings, "character_retrieval_backend", "seed")      # independent of any local .env
     j = client.post("/api/v1/chat", json={"request_id": str(uuid.uuid4()), "locale": "en", "message": "Tell me about your pyramid.", "character_id": "khufu"}).json()
     assert j["guard"]["decision"] == "allow" and "Akhet-Khufu" not in j["answer"]["text"]
