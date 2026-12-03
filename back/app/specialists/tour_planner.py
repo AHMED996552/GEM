@@ -9,8 +9,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable, Literal, Sequence
 
+from app.composition import Claim
 from app.contracts.retrieval import Environment, EvidenceItem
 from app.retrieval import RetrievalEngine
+from app.guard import Guard
 
 
 @dataclass(frozen=True)
@@ -86,6 +88,7 @@ class PlannedStop:
     reason: str | None = None
     evidence: tuple[EvidenceItem, ...] = ()
     location_status: Literal["approved", "unavailable"] | None = None
+    provenance_approved: bool = True
 
 
 @dataclass(frozen=True)
@@ -125,6 +128,23 @@ class TourPlanningResponse:
                 for evidence in stop.evidence
             )
         )
+        seen_sources: set[tuple[str, str]] = set()
+        citations = []
+        if self.tour is not None:
+            for stop in self.tour.stops:
+                for evidence in stop.evidence:
+                    source_key = (evidence.source_id, evidence.source_url)
+                    if source_key in seen_sources:
+                        continue
+                    seen_sources.add(source_key)
+                    citations.append(
+                        {
+                            "citation_id": f"c{len(citations) + 1}",
+                            "title": evidence.source_title,
+                            "source_url": evidence.source_url,
+                            "locale": evidence.locale,
+                        }
+                    )
         return {
             "contract_version": self.contract_version,
             "request_id": self.request_id,
@@ -148,7 +168,7 @@ class TourPlanningResponse:
                     for stop in self.tour.stops
                 ],
             },
-            "citations": [],
+            "citations": citations,
             "provenance": {"source_ids": list(source_ids), "approval_status": "approved" if source_ids else None},
             "error": None,
         }
@@ -300,11 +320,17 @@ class TourPlanner:
         change. A missing evidence match deliberately leaves that stop without
         a reason, allowing the API boundary to qualify the response instead of
         inventing an explanation.
+
+        Each stop's reason/evidence pair is validated through
+        ``Guard.check_provenance``. Stops whose claims fail provenance are
+        qualified: their reason and evidence are cleared so the API boundary
+        can report them as unsupported.
         """
         if response.status != "ok" or response.tour is None:
             return response
 
         enriched_stops: list[PlannedStop] = []
+        all_evidence: list[EvidenceItem] = []
         for stop in response.tour.stops:
             retrieved = await retrieval.retrieve_for_place(
                 stop.place_id,
@@ -312,17 +338,51 @@ class TourPlanner:
                 environment=environment,
                 top_k=2,
             )
-            evidence: tuple[EvidenceItem, ...] = retrieved.evidence
+            evidence = retrieved.evidence
+            all_evidence.extend(evidence)
             enriched_stops.append(
                 PlannedStop(
                     order=stop.order,
                     place_id=stop.place_id,
                     name=stop.name,
-                    reason=evidence[0].excerpt if evidence else None,
+                    reason=evidence[0].excerpt if evidence and evidence[0].excerpt else None,
                     evidence=evidence,
                     location_status=(location_statuses or {}).get(stop.place_id),
                 )
             )
+
+        # Guard provenance validation for assembled stop claims.
+        claims = tuple(
+            Claim(
+                claim_id=f"tour-stop-{stop.order}",
+                text=stop.reason,  # type: ignore[arg-type]  # stop.reason is not None due to filter above
+                evidence_ids=tuple(item.chunk_id for item in stop.evidence),
+            )
+            for stop in enriched_stops
+            if stop.reason is not None
+        )
+        provenance = Guard.check_provenance(claims, tuple(all_evidence))
+        allowed_claim_ids = set(provenance.allowed_claim_ids)
+
+        final_stops: list[PlannedStop] = []
+        for stop in enriched_stops:
+            if stop.reason is not None and f"tour-stop-{stop.order}" in allowed_claim_ids:
+                final_stops.append(stop)
+            elif stop.reason is not None:
+                # Claim failed provenance: qualify by clearing reason/evidence.
+                final_stops.append(
+                    PlannedStop(
+                        order=stop.order,
+                        place_id=stop.place_id,
+                        name=stop.name,
+                        reason=None,
+                        evidence=(),
+                        location_status=stop.location_status,
+                        provenance_approved=False,
+                    )
+                )
+            else:
+                final_stops.append(stop)
 
         return TourPlanningResponse(
             contract_version=response.contract_version,
@@ -334,7 +394,7 @@ class TourPlanner:
             tour=TourPlan(
                 tour_id=response.tour.tour_id,
                 name=response.tour.name,
-                stops=tuple(enriched_stops),
+                stops=tuple(final_stops),
             ),
             clarify_fields=response.clarify_fields,
             available_durations=response.available_durations,

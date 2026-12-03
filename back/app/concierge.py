@@ -8,6 +8,7 @@ from typing import Any, Literal
 from app.composition import ComposedHistoryAnswer, compose_history_answer
 from app.contracts.map_explorer import MapExplorerResult
 from app.contracts.retrieval import Environment, EvidenceItem
+from app.conversation_repository import ConversationRepository
 from app.retrieval import RetrievalEngine
 from app.specialists.era_historian import EraHistorian, HistoryRequest
 from app.specialists.map_explorer import MapExplorer
@@ -61,6 +62,8 @@ class Concierge:
         tours: tuple[AuthoredTour, ...] = (),
         tour_retrieval: RetrievalEngine | None = None,
         tour_repository: TourRepository | None = None,
+        conversation_repository: ConversationRepository | None = None,
+        deadline_ms: int = 5000,
     ) -> None:
         self._era_historian = era_historian
         self._map_explorer = map_explorer or MapExplorer()
@@ -68,6 +71,8 @@ class Concierge:
         self._tours = tours
         self._tour_retrieval = tour_retrieval
         self._tour_repository = tour_repository
+        self._conversation_repository = conversation_repository
+        self._deadline_ms = deadline_ms
 
     @classmethod
     def _is_history_question(cls, query: str) -> bool:
@@ -146,9 +151,21 @@ class Concierge:
         character_id: str | None = None,
         request_id: str = "concierge-routing",
         trace_id: str = "concierge-routing",
+        conversation_id: str | None = None,
         conversation: tuple[ConversationMessage, ...] = (),
     ) -> ConciergeResult:
         """Route only the specialists prescribed by Appendix A.4; they never call one another."""
+        # Load prior conversation messages by conversation_id when a repository is configured.
+        merged_conversation = tuple(conversation)
+        if conversation_id is not None and self._conversation_repository is not None:
+            prior = await self._conversation_repository.list_messages(
+                conversation_id=conversation_id, limit=50
+            )
+            existing_contents = {msg.content for msg in merged_conversation}
+            merged_conversation = tuple(
+                msg for msg in prior if msg.content not in existing_contents
+            ) + merged_conversation
+
         if character_id is not None:
             character_result = await self._character_guide.answer(
                 query, character_id=character_id, locale=locale, environment=environment
@@ -168,11 +185,11 @@ class Concierge:
             message.role == "concierge"
             and "tour" in message.content.casefold()
             and ("interest" in message.content.casefold() or "time" in message.content.casefold())
-            for message in conversation
+            for message in merged_conversation
         )
         if "tour" in normalized_query or is_tour_clarification_reply:
             visitor_turns = tuple(
-                message.content for message in conversation if message.role == "visitor"
+                message.content for message in merged_conversation if message.role == "visitor"
             ) + (query,)
             tours = (
                 await self._tour_repository.list_tours(locale=locale)
@@ -208,7 +225,8 @@ class Concierge:
                     locale=locale,
                     time_minutes=time_minutes,
                     interests=interests,
-                    conversation=conversation + (ConversationMessage("visitor", query),),
+                    conversation=merged_conversation + (ConversationMessage("visitor", query),),
+                    deadline_ms=self._deadline_ms,
                 ),
             )
             if self._tour_retrieval is not None:
