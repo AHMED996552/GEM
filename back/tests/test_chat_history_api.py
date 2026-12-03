@@ -889,7 +889,7 @@ def test_character_bce_date_is_not_exposed_as_out_of_era_redirect(client, charac
 
 
 def test_provider_outage_returns_degraded_static_approved_content_and_retry(client, monkeypatch):
-    monkeypatch.setattr("app.api.chat.provider_is_available", lambda: False)
+    monkeypatch.setattr("app.api.chat.provider_is_available", lambda *_: False)
     monkeypatch.setattr("app.api.chat.settings.llm_generation_enabled", True)
 
     response = client.post(
@@ -906,7 +906,7 @@ def test_provider_outage_returns_degraded_static_approved_content_and_retry(clie
 
 
 def test_provider_outage_without_static_content_returns_service_unavailable(client, monkeypatch):
-    monkeypatch.setattr("app.api.chat.provider_is_available", lambda: False)
+    monkeypatch.setattr("app.api.chat.provider_is_available", lambda *_: False)
     monkeypatch.setattr("app.api.chat.settings.llm_generation_enabled", True)
 
     response = client.post(

@@ -786,7 +786,7 @@ async def post_chat(
         return JSONResponse(status_code=response.status_code, content=response.content)
 
     environment = settings.content_environment if settings.content_environment == "demo" else "public"
-    if settings.llm_generation_enabled and not provider_is_available():
+    if settings.llm_generation_enabled and not provider_is_available(llm_client):
         fallback = await FallbackHandler(concierge).history_fallback(
             request.message, locale=request.locale, environment=environment
         )
