@@ -41,7 +41,7 @@ def test_chat_trace_has_required_metadata_but_not_message_or_answer(client, capl
 
 def test_provider_error_trace_keeps_only_generic_error_code(client, monkeypatch, caplog):
     caplog.set_level(logging.INFO, logger="gem")
-    monkeypatch.setattr("app.api.chat.provider_is_available", lambda: False)
+    monkeypatch.setattr("app.api.chat.provider_is_available", lambda *_: False)
     monkeypatch.setattr("app.api.chat.settings.llm_generation_enabled", True)
 
     response = client.post(
