@@ -24,6 +24,20 @@ from app.seed_content import approved_seed_evidence
 from app.specialists.era_historian import EraHistorian
 from app.specialists.character_guide import CharacterGuide
 from app.specialists.tour_planner import ConversationMessage
+from app.uc10_adapters import (
+    EraHistorianAdapter,
+    FallbackAdapter,
+    GuardAdapter,
+    LLMCompositionAdapter,
+    MapExplorerAdapter,
+)
+from app.uc10_concierge import (
+    CompoundConcierge,
+    Config as UC10Config,
+    HISTORIAN as UC10_HISTORIAN,
+    MAP as UC10_MAP,
+    Question as UC10Question,
+)
 from app.tour_repository import InMemoryTourRepository, PostgresTourRepository
 
 router = APIRouter(prefix="/api/v1", tags=["chat"])
@@ -113,6 +127,7 @@ def _contract_error(
         ChatTraceEvent(
             request_id=str(request.request_id),
             trace_id=str(trace_id),
+            input_kind=request.input,
             message_length=len(request.message),
             plan=(),
             guard_decision=None,
@@ -165,6 +180,7 @@ def _write_trace(request: ChatRequest, response: StoredResponse) -> None:
         ChatTraceEvent(
             request_id=str(request.request_id),
             trace_id=str(payload.get("trace_id", request.request_id)),
+            input_kind=request.input,
             message_length=len(request.message),
             plan=tuple(
                 {"specialist": str(item.get("specialist")), "status": str(item.get("status"))}
@@ -800,7 +816,74 @@ async def post_chat(
     elif result.intent == "location":
         response = _location_response(request, result)
     elif result.intent == "history_and_location":
-        response = _compound_response(request, result)
+        if result.status == "clarify":
+            response = _compound_response(request, result)
+        else:
+            historian_adapter = EraHistorianAdapter(
+                concierge._era_historian,
+                locale=request.locale,
+                environment=settings.content_environment,
+            )
+            map_adapter = MapExplorerAdapter(
+                concierge._map_explorer,
+                locale=request.locale,
+                environment=settings.content_environment,
+            )
+            fallback_adapter = FallbackAdapter()
+            uc10 = CompoundConcierge(
+                {UC10_HISTORIAN: historian_adapter, UC10_MAP: map_adapter},
+                GuardAdapter(),
+                LLMCompositionAdapter(llm_client, generation_enabled=settings.llm_generation_enabled),
+                fallback_adapter,
+                config=UC10Config(
+                    retry_limit=settings.concierge_retry_limit,
+                    repair_limit=settings.concierge_repair_limit,
+                ),
+            )
+            artefact = concierge._compound_place_query(request.message)
+            uc10_resp = uc10.ask(UC10Question(text=request.message, artefact=artefact))
+            all_citations = {
+                **historian_adapter.citation_map,
+                **map_adapter.citation_map,
+                **fallback_adapter.citation_map,
+            }
+            mapped_citations = [
+                {
+                    **all_citations.get(
+                        cid,
+                        {"title": cid, "source_url": cid, "locale": request.locale},
+                    ),
+                    "citation_id": f"c{idx}",
+                }
+                for idx, cid in enumerate(uc10_resp.citations, start=1)
+            ]
+            response = StoredResponse(
+                status_code=uc10_resp.http_status,
+                content={
+                    "request_id": str(request.request_id),
+                    "status": uc10_resp.status,
+                    "completeness": uc10_resp.completeness,
+                    "answer": {
+                        "text": uc10_resp.answer,
+                        "locale": request.locale,
+                        "generated": uc10_resp.generated,
+                    },
+                    "citations": mapped_citations,
+                    "guard": {
+                        "decision": uc10_resp.guard_decision,
+                        "reason_code": uc10_resp.error_code
+                        or ("supported" if uc10_resp.guard_decision == "allow" else uc10_resp.guard_decision),
+                    },
+                    "error_code": uc10_resp.error_code,
+                    "trace": {
+                        "plan": [
+                            {"specialist": entry.specialist, "status": entry.status}
+                            for entry in result.plan
+                        ],
+                        "events": [{"event": e, "detail": d} for e, d in uc10_resp.trace],
+                    },
+                },
+            )
     elif result.intent == "tour":
         response = _tour_response(request, result)
     elif result.intent == "character_chat":

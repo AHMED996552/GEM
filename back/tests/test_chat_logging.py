@@ -26,6 +26,7 @@ def test_chat_trace_has_required_metadata_but_not_message_or_answer(client, capl
         "error_code": None,
         "guard_decision": "allow",
         "guard_reason_code": "supported",
+        "input_kind": "text",
         "message_length": len(message),
         "plan": [{"specialist": "era_historian", "status": "ok"}],
         "request_id": "12121212-1212-4212-8212-121212121212",

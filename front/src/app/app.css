@@ -39,6 +39,11 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .translation-label,.limitation,.error-message { padding: .65rem .8rem; border-radius: 7px; }.translation-label,.limitation { background: #fff0c9; }.error-message { background: #f9d9d5; color: #8f251c; }
 .citation-list { padding-inline-start: 1.25rem; }.citation-list a { color: #005f73; }.retry-button { margin-top: 1rem; background: #8a5a22; }
 @media (max-width: 560px) { .chat-header { flex-direction: column; }.locale-control { width: 100%; }.locale-control select { width: 100%; } }
+.voice-record-button { justify-self: start; padding: .65rem .9rem; border: 1px solid #b78b43; background: #f5ead3; color: #513b1c; }
+.voice-record-button.is-recording { border-color: #a43127; background: #f9e4e0; color: #8f251c; }
+.voice-privacy-note,.voice-status { margin: .2rem 0; color: #706251; font-size: .82rem; font-weight: 400; }
+.voice-error { margin: .2rem 0; }
+.play-answer-button { margin-top: .4rem; background: #9a6b25; }
 
 .home-shell { min-height: 100vh; padding: 1.25rem; background: #f7f1e5; }
 .home-nav { display: flex; max-width: 72rem; margin: 0 auto 1.5rem; align-items: center; justify-content: space-between; gap: 1rem; }
