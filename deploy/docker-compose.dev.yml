@@ -46,6 +46,8 @@ services:
     volumes:
       - ../front:/app
       - /app/node_modules
+    environment:
+      - VITE_API_PROXY_TARGET=http://back:8000
     command: ["npm", "run", "dev"]
 
 volumes:

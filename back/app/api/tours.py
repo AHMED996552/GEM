@@ -34,7 +34,8 @@ async def list_tours(
     repository: TourRepository = Depends(get_tour_repository),
 ) -> dict[str, object]:
     """Return authored tours with their duration, interests and ordered stops."""
-    tours = await repository.list_tours(locale=locale)
+    environment = "demo" if settings.content_environment == "demo" else "public"
+    tours = await repository.list_tours(locale=locale, environment=environment)
     return {
         "tours": [
             {

@@ -44,3 +44,22 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .voice-privacy-note,.voice-status { margin: .2rem 0; color: #706251; font-size: .82rem; font-weight: 400; }
 .voice-error { margin: .2rem 0; }
 .play-answer-button { margin-top: .4rem; background: #9a6b25; }
+
+.home-shell { min-height: 100vh; padding: 1.25rem; background: #f7f1e5; }
+.home-nav { display: flex; max-width: 72rem; margin: 0 auto 1.5rem; align-items: center; justify-content: space-between; gap: 1rem; }
+.home-wordmark { color: #6f4414; font-family: Georgia, serif; font-size: 1.6rem; font-weight: 700; letter-spacing: .12em; }
+.home-status { max-width: 72rem; margin: 3rem auto; padding: 1rem; text-align: center; }
+.home-hero { display: grid; max-width: 72rem; margin: 0 auto; overflow: hidden; background: #fffdfa; border-radius: 1rem; box-shadow: 0 12px 40px #34241725; grid-template-columns: 1.15fr 1fr; }
+.home-image { width: 100%; min-height: 31rem; object-fit: cover; }
+.home-copy { display: flex; padding: clamp(2rem, 6vw, 5rem); flex-direction: column; align-items: flex-start; justify-content: center; }
+.home-copy h1 { margin: 0; font-family: Georgia, serif; font-size: clamp(2.4rem, 5vw, 4.6rem); line-height: 1; }
+.home-copy > p:not(.eyebrow) { max-width: 30rem; color: #625345; font-size: 1.1rem; line-height: 1.6; }
+.home-primary-action { display: inline-block; margin-top: 1rem; padding: .8rem 1.15rem; border-radius: 7px; background: #005f73; color: #fff; font-weight: 700; text-decoration: none; }
+.home-primary-action:hover { background: #004b5b; }
+.home-visit-link { margin-top: 1.25rem; color: #005f73; font-weight: 700; }
+.home-featured-section { max-width: 72rem; margin: 1.5rem auto; padding: clamp(1.5rem, 4vw, 2.5rem); border-inline-start: 4px solid #8a5a22; background: #fffdfa; }
+.home-featured-section h2 { margin: 0; font-family: Georgia, serif; }
+.home-featured-section p { max-width: 48rem; color: #625345; line-height: 1.6; }
+.home-featured-section .locale-unavailable { padding: .65rem .8rem; border-radius: 7px; background: #fff0c9; color: #704d20; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+@media (max-width: 720px) { .home-hero { grid-template-columns: 1fr; }.home-image { min-height: 18rem; }.home-copy { padding: 2rem; } }
