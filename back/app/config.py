@@ -36,6 +36,9 @@ class Settings(BaseSettings):
     speech_max_audio_bytes: int = 10_000_000
     speech_max_audio_seconds: int = 30
 
+    concierge_retry_limit: int = 2
+    concierge_repair_limit: int = 2
+
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
 
