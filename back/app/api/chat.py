@@ -107,6 +107,7 @@ def _contract_error(
         ChatTraceEvent(
             request_id=str(request.request_id),
             trace_id=str(trace_id),
+            input_kind=request.input,
             message_length=len(request.message),
             plan=(),
             guard_decision=None,
@@ -159,6 +160,7 @@ def _write_trace(request: ChatRequest, response: StoredResponse) -> None:
         ChatTraceEvent(
             request_id=str(request.request_id),
             trace_id=str(payload.get("trace_id", request.request_id)),
+            input_kind=request.input,
             message_length=len(request.message),
             plan=tuple(
                 {"specialist": str(item.get("specialist")), "status": str(item.get("status"))}

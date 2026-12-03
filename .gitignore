@@ -37,6 +37,7 @@ venv.bak/
 *.egg-info/
 .installed.cfg
 *.egg
+.models/
 .pytest_cache/
 .coverage
 htmlcov/

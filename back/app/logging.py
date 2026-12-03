@@ -26,6 +26,7 @@ class ChatTraceEvent:
 
     request_id: str
     trace_id: str
+    input_kind: str
     message_length: int
     plan: tuple[dict[str, str], ...]
     guard_decision: str | None

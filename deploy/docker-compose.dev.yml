@@ -24,10 +24,12 @@ services:
       - "8000:8000"
     volumes:
       - ../back:/app
+      - speech_models:/models
     environment:
       - APP_ENV=development
       - DEBUG=True
       - DATABASE_URL=postgresql+asyncpg://postgres:postgres@db:5432/gem_db
+      - SPEECH_MODELS_DIR=/models
     depends_on:
       db:
         condition: service_healthy
@@ -39,6 +41,8 @@ services:
       dockerfile: deploy/front.Dockerfile
     ports:
       - "3000:3000"
+    environment:
+      VITE_API_PROXY_TARGET: http://back:8000
     volumes:
       - ../front:/app
       - /app/node_modules
@@ -46,3 +50,4 @@ services:
 
 volumes:
   postgres_dev_data:
+  speech_models:

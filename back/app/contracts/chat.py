@@ -22,6 +22,7 @@ class ChatRequest(BaseModel):
     locale: Locale
     message: str = Field(min_length=1)
     character_id: CharacterId | None = None
+    input: Literal["text", "voice_transcript"] = "text"
 
 
 class ChatContextMessage(BaseModel):

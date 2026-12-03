@@ -29,6 +29,12 @@ class Settings(BaseSettings):
     llm_generation_enabled: bool = False
     llm_translation_enabled: bool = False
     llm_generation_timeout_seconds: float = 8.0
+    speech_models_dir: str = ".models"
+    speech_stt_model: str = "small"
+    speech_tts_ar_model: str = "facebook/mms-tts-ara"
+    speech_tts_voice_en: str = "en_US-lessac-medium"
+    speech_max_audio_bytes: int = 10_000_000
+    speech_max_audio_seconds: int = 30
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
