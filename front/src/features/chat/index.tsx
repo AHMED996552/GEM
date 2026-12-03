@@ -112,11 +112,12 @@ export const Chat: React.FC = () => {
       setResponse(result)
       const assistantText = result.answer?.text
       if (assistantText) {
-        setConversationContext([
+        const updatedContext: ConversationContextMessage[] = [
           ...requestContext,
           { role: 'visitor', content: trimmed },
           { role: 'concierge', content: assistantText },
-        ].slice(-20))
+        ]
+        setConversationContext(updatedContext.slice(-20))
       }
     } catch {
       setNetworkError('The Concierge could not be reached. Please try again.')
