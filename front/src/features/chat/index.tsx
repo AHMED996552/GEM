@@ -1,4 +1,4 @@
-import React, { FormEvent, useId, useRef, useState } from 'react'
+import React, { FormEvent, useEffect, useId, useRef, useState } from 'react'
 
 import { ApiClient } from '../../api/client'
 
@@ -62,6 +62,14 @@ const chatClient = new ApiClient({ baseUrl: '/api/v1' })
 
 const makeRequestId = (): string => crypto.randomUUID()
 const sessionStorageKey = 'gem-chat-session-id'
+const conversationContextStoragePrefix = 'gem-chat-conversation-context'
+const conversationContextLimit = 20
+const conversationContextTtlMs = 24 * 60 * 60 * 1000
+
+interface StoredConversationContext {
+  savedAt: number
+  messages: ConversationContextMessage[]
+}
 
 const getSessionId = (): string => {
   try {
@@ -75,6 +83,53 @@ const getSessionId = (): string => {
   }
 }
 
+const isConversationContextMessage = (value: unknown): value is ConversationContextMessage => {
+  if (typeof value !== 'object' || value === null) return false
+  const message = value as Partial<ConversationContextMessage>
+  return (
+    (message.role === 'visitor' || message.role === 'concierge' || message.role === 'specialist') &&
+    typeof message.content === 'string' &&
+    message.content.length > 0 &&
+    message.content.length <= 4000 &&
+    (message.specialist === undefined || typeof message.specialist === 'string')
+  )
+}
+
+const conversationContextStorageKey = (sessionId: string): string =>
+  `${conversationContextStoragePrefix}:${sessionId}`
+
+const loadConversationContext = (sessionId: string): ConversationContextMessage[] => {
+  try {
+    const stored = window.sessionStorage.getItem(conversationContextStorageKey(sessionId))
+    if (!stored) return []
+    const parsed = JSON.parse(stored) as Partial<StoredConversationContext>
+    if (
+      typeof parsed.savedAt !== 'number' ||
+      Date.now() - parsed.savedAt > conversationContextTtlMs ||
+      !Array.isArray(parsed.messages) ||
+      !parsed.messages.every(isConversationContextMessage)
+    ) {
+      window.sessionStorage.removeItem(conversationContextStorageKey(sessionId))
+      return []
+    }
+    return parsed.messages.slice(-conversationContextLimit)
+  } catch {
+    return []
+  }
+}
+
+const saveConversationContext = (sessionId: string, messages: ConversationContextMessage[]): void => {
+  try {
+    const stored: StoredConversationContext = {
+      savedAt: Date.now(),
+      messages: messages.slice(-conversationContextLimit),
+    }
+    window.sessionStorage.setItem(conversationContextStorageKey(sessionId), JSON.stringify(stored))
+  } catch {
+    // Chat remains usable when browser storage is disabled or full.
+  }
+}
+
 export const Chat: React.FC = () => {
   const textareaId = useId()
   const characterId = useId()
@@ -84,11 +139,21 @@ export const Chat: React.FC = () => {
   const [message, setMessage] = useState('')
   const [lastMessage, setLastMessage] = useState('')
   const [response, setResponse] = useState<ChatResponse | null>(null)
-  const [conversationContext, setConversationContext] = useState<ConversationContextMessage[]>([])
+  const [conversationContext, setConversationContext] = useState<ConversationContextMessage[]>(
+    () => loadConversationContext(sessionId),
+  )
   const [isSending, setIsSending] = useState(false)
   const [networkError, setNetworkError] = useState<string | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const restoreQuestionFocusRef = useRef(false)
   const lastRequestContextRef = useRef<ConversationContextMessage[]>([])
+
+  useEffect(() => {
+    if (!isSending && restoreQuestionFocusRef.current) {
+      restoreQuestionFocusRef.current = false
+      textareaRef.current?.focus()
+    }
+  }, [isSending])
 
   const send = async (text: string, contextOverride?: ConversationContextMessage[]) => {
     const trimmed = text.trim()
@@ -117,13 +182,15 @@ export const Chat: React.FC = () => {
           { role: 'visitor', content: trimmed },
           { role: 'concierge', content: assistantText },
         ]
-        setConversationContext(updatedContext.slice(-20))
+        const recentContext = updatedContext.slice(-conversationContextLimit)
+        setConversationContext(recentContext)
+        saveConversationContext(sessionId, recentContext)
       }
     } catch {
       setNetworkError('The Concierge could not be reached. Please try again.')
     } finally {
+      restoreQuestionFocusRef.current = true
       setIsSending(false)
-      textareaRef.current?.focus()
     }
   }
 

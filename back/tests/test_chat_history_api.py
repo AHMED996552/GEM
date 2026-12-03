@@ -1,15 +1,19 @@
 """UC-05 grounded history responses through the public chat endpoint."""
+from uuid import uuid4
+
 import pytest
 
 from app.api.chat import get_concierge, get_llm_client, provider_is_available
 from app.concierge import Concierge
 from app.contracts.retrieval import EvidenceItem
+from app.contracts.retrieval import Environment, RetrievalResult
 from app.contracts.map_explorer import ApprovedPlace
 from app.main import app
 from app.retrieval import RetrievalEngine
 from app.specialists.era_historian import EraHistorian
 from app.specialists.map_explorer import MapExplorer
 from app.specialists.tour_planner import AuthoredStop, AuthoredTour
+from app.tour_repository import InMemoryTourRepository
 
 
 @pytest.fixture
@@ -247,6 +251,52 @@ def test_location_answer_has_approved_location_neighbours_citation_and_allow(pla
         "source_url": "https://example.test/places/grand-hall", "locale": "en",
     }]
     assert response.json()["trace"]["plan"] == [{"specialist": "map_explorer", "status": "ok"}]
+
+
+@pytest.mark.parametrize("follow_up", ["Where is it?", "What’s nearby?"])
+def test_location_follow_up_resolves_prior_visitor_place_and_returns_approved_citation(place_client, follow_up):
+    response = place_client.post(
+        "/api/v1/chat",
+        json={
+            "request_id": str(uuid4()),
+            "locale": "en",
+            "message": follow_up,
+            "conversation_context": [
+                {"role": "visitor", "content": "Where is Grand Hall?"},
+                {"role": "concierge", "content": "Grand Hall is located at Ground floor."},
+            ],
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["guard"] == {"decision": "allow", "reason_code": "supported"}
+    assert response.json()["answer"]["text"] == (
+        "Grand Hall is located at Ground floor. Nearby approved places: Hanging Obelisk."
+    )
+    assert response.json()["citations"] == [{
+        "citation_id": "c1", "title": "Grand Hall record",
+        "source_url": "https://example.test/places/grand-hall", "locale": "en",
+    }]
+    assert response.json()["trace"]["plan"] == [{"specialist": "map_explorer", "status": "ok"}]
+
+
+def test_location_follow_up_does_not_resolve_place_from_concierge_text(place_client):
+    response = place_client.post(
+        "/api/v1/chat",
+        json={
+            "request_id": str(uuid4()),
+            "locale": "en",
+            "message": "Where is it?",
+            "conversation_context": [
+                {"role": "concierge", "content": "Where is Grand Hall?"},
+            ],
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["citations"] == []
+    assert response.json()["trace"]["plan"] == []
+    assert "Grand Hall" not in response.json()["answer"]["text"]
 
 
 def test_unavailable_location_does_not_invent_coordinates_or_directions(client):
@@ -525,6 +575,106 @@ def test_tour_follow_up_keeps_earlier_criterion_and_asks_only_for_the_rest(clien
     assert "how much time" not in text
 
 
+def test_history_follow_up_resolves_subject_from_prior_visitor_turn_and_cites_evidence(client):
+    evidence = EvidenceItem(
+        content_id="pyramid-content", chunk_id="pyramid-chunk", source_id="pyramid-source",
+        source_title="Approved pyramid source", source_url="https://example.test/pyramid", locale="en",
+        excerpt="The Great Pyramid is attributed to Khufu and dates to the Fourth Dynasty.",
+        approval_status="public_approved", museum_scope="gem",
+    )
+
+    class RecordingRetrieval(RetrievalEngine):
+        def __init__(self):
+            super().__init__((evidence,))
+            self.queries: list[str] = []
+
+        async def retrieve(
+            self, query: str, *, locale: str, environment: Environment,
+            museum_scope: str = "gem", era_id: str | None = None, top_k: int = 5,
+        ) -> RetrievalResult:
+            self.queries.append(query)
+            return await super().retrieve(
+                query, locale=locale, environment=environment, museum_scope=museum_scope,
+                era_id=era_id, top_k=top_k,
+            )
+
+    retrieval = RecordingRetrieval()
+    app.dependency_overrides[get_concierge] = lambda: Concierge(EraHistorian(retrieval))
+    try:
+        response = client.post(
+            "/api/v1/chat",
+            json={
+                "request_id": str(uuid4()),
+                "locale": "en",
+                "message": "When was it built?",
+                "conversation_context": [
+                    {"role": "visitor", "content": "Tell me about Khufu's pyramid."},
+                    {"role": "concierge", "content": "Khufu built it."},
+                ],
+            },
+        )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    assert retrieval.queries == ["Tell me about Khufu's pyramid. When was it built?"]
+    assert response.json()["guard"] == {"decision": "allow", "reason_code": "supported"}
+    assert response.json()["citations"] == [
+        {
+            "citation_id": "c1",
+            "title": "Approved pyramid source",
+            "source_url": "https://example.test/pyramid",
+            "locale": "en",
+        }
+    ]
+
+
+def test_history_follow_up_does_not_take_subject_from_prior_concierge_text(client):
+    evidence = EvidenceItem(
+        content_id="pyramid-content", chunk_id="pyramid-chunk", source_id="pyramid-source",
+        source_title="Approved pyramid source", source_url="https://example.test/pyramid", locale="en",
+        excerpt="The Great Pyramid is attributed to Khufu and dates to the Fourth Dynasty.",
+        approval_status="public_approved", museum_scope="gem",
+    )
+
+    class RecordingRetrieval(RetrievalEngine):
+        def __init__(self):
+            super().__init__((evidence,))
+            self.queries: list[str] = []
+
+        async def retrieve(
+            self, query: str, *, locale: str, environment: Environment,
+            museum_scope: str = "gem", era_id: str | None = None, top_k: int = 5,
+        ) -> RetrievalResult:
+            self.queries.append(query)
+            return await super().retrieve(
+                query, locale=locale, environment=environment, museum_scope=museum_scope,
+                era_id=era_id, top_k=top_k,
+            )
+
+    retrieval = RecordingRetrieval()
+    app.dependency_overrides[get_concierge] = lambda: Concierge(EraHistorian(retrieval))
+    try:
+        response = client.post(
+            "/api/v1/chat",
+            json={
+                "request_id": str(uuid4()),
+                "locale": "en",
+                "message": "When was it built?",
+                "conversation_context": [
+                    {"role": "concierge", "content": "Tell me about Khufu's pyramid."},
+                ],
+            },
+        )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    assert retrieval.queries == ["When was it built?"]
+    assert response.json()["guard"]["decision"] == "qualify"
+    assert response.json()["citations"] == []
+
+
 def test_selected_character_has_role_play_metadata_and_character_guide_trace(client):
     response = client.post(
         "/api/v1/chat",
@@ -680,6 +830,64 @@ def test_cleopatra_vii_out_of_era_question_redirects_in_role_without_citations(c
     )
 
 
+@pytest.mark.parametrize(
+    ("character_id", "question"),
+    [
+        (character_id, question)
+        for character_id in ("khufu", "ahmose-i", "cleopatra-vii")
+        for question in (
+            "What happened in 2024?",
+            "What happened in 1200 CE?",
+            "ماذا حدث في عام 2024 ميلادي؟",
+        )
+    ],
+)
+def test_character_date_out_of_era_redirect_is_exposed_without_citations(client, character_id, question):
+    character_names = {"khufu": "Khufu", "ahmose-i": "Ahmose I", "cleopatra-vii": "Cleopatra VII"}
+    response = client.post(
+        "/api/v1/chat",
+        json={
+            "request_id": str(uuid4()),
+            "locale": "en",
+            "character_id": character_id,
+            "message": question,
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["guard"] == {"decision": "redirect", "reason_code": "out_of_era"}
+    assert response.json()["character"]["id"] == character_id
+    assert response.json()["citations"] == []
+    assert character_names[character_id] in response.json()["answer"]["text"]
+    assert "cannot know" in response.json()["answer"]["text"]
+
+
+@pytest.mark.parametrize(
+    ("character_id", "question", "locale"),
+    [
+        (character_id, question, locale)
+        for character_id in ("khufu", "ahmose-i", "cleopatra-vii")
+        for question, locale in (
+            ("What happened around 1550 BCE?", "en"),
+            ("ماذا حدث حوالي 1550 قبل الميلاد؟", "ar"),
+        )
+    ],
+)
+def test_character_bce_date_is_not_exposed_as_out_of_era_redirect(client, character_id, question, locale):
+    response = client.post(
+        "/api/v1/chat",
+        json={
+            "request_id": str(uuid4()),
+            "locale": locale,
+            "character_id": character_id,
+            "message": question,
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["guard"]["decision"] != "redirect"
+
+
 def test_provider_outage_returns_degraded_static_approved_content_and_retry(client, monkeypatch):
     monkeypatch.setattr("app.api.chat.provider_is_available", lambda: False)
     monkeypatch.setattr("app.api.chat.settings.llm_generation_enabled", True)
@@ -708,3 +916,158 @@ def test_provider_outage_without_static_content_returns_service_unavailable(clie
 
     assert response.status_code == 503
     assert response.json()["error"]["code"] == "service_unavailable"
+
+
+def test_tour_mixed_supported_and_unsupported_stops_is_qualified(client):
+    """Tour with one stop having approved evidence and one without → qualify/partial."""
+    tours = (
+        AuthoredTour(
+            tour_id="mixed-tour", name="Mixed Tour", duration_minutes=45,
+            interests=("history",),
+            stops=(
+                AuthoredStop(place_id="supported-stop", name="Supported Place"),
+                AuthoredStop(place_id="unsupported-stop", name="Unsupported Place"),
+            ),
+        ),
+    )
+    evidence = (
+        EvidenceItem(
+            content_id="supported", chunk_id="supported-1", source_id="gem-guide",
+            source_title="GEM guide", source_url="https://example.test/gem-guide",
+            locale="en", excerpt="Supported Place is a highlight.",
+            approval_status="public_approved", museum_scope="gem", place_id="supported-stop",
+        ),
+    )
+    app.dependency_overrides[get_concierge] = lambda: Concierge(
+        EraHistorian(RetrievalEngine()), tours=tours, tour_retrieval=RetrievalEngine(evidence)
+    )
+    try:
+        response = client.post(
+            "/api/v1/chat",
+            json=_payload("30303030-3030-4030-8030-303030303030", "I want a tour for 45 minutes and I am interested in history."),
+        )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "partial"
+    assert body["guard"] == {"decision": "qualify", "reason_code": "not_supported"}
+    assert body["tour"]["stops"][0]["reason"] == "Supported Place is a highlight."
+    assert body["tour"]["stops"][1]["reason"] is None
+    assert body["tour"]["stops"][1]["evidence"] == []
+
+
+def test_tour_with_unavailable_location_stops(client):
+    """Tour where all stops are unavailable → qualify with location notes."""
+    tours = (
+        AuthoredTour(
+            tour_id="closed-tour", name="Closed Tour", duration_minutes=30,
+            interests=("architecture",),
+            stops=(AuthoredStop(place_id="closed-place", name="Closed Gallery"),),
+        ),
+    )
+    app.dependency_overrides[get_concierge] = lambda: Concierge(
+        EraHistorian(RetrievalEngine()),
+        tours=tours,
+        tour_repository=InMemoryTourRepository(
+            tours, location_statuses={"closed-place": "unavailable"}
+        ),
+    )
+    try:
+        response = client.post(
+            "/api/v1/chat",
+            json=_payload("40404040-4040-4040-8040-404040404040", "I want a tour for 30 minutes and I am interested in architecture."),
+        )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "partial"
+    assert body["guard"] == {"decision": "qualify", "reason_code": "not_supported"}
+    assert body["tour"]["stops"][0]["reason"] is None
+    assert body["tour"]["stops"][0]["location_note"] == "Location is not available."
+    assert "The location of Closed Gallery is not available." in body["answer"]["text"]
+
+
+def test_tour_full_conversation_flow_completes_with_evidence(client):
+    """Follow-up conversation: clarify for interest, then complete tour with grounded reasons."""
+    tours = (
+        AuthoredTour(
+            tour_id="history-tour", name="History Tour", duration_minutes=45,
+            interests=("history",),
+            stops=(AuthoredStop(place_id="hall", name="Grand Hall"),),
+        ),
+    )
+    evidence = (
+        EvidenceItem(
+            content_id="hall", chunk_id="hall-1", source_id="gem-guide",
+            source_title="GEM guide", source_url="https://example.test/gem-guide",
+            locale="en", excerpt="Grand Hall introduces visitors to the museum's collection.",
+            approval_status="public_approved", museum_scope="gem",
+        ),
+    )
+
+    first = client.post(
+        "/api/v1/chat",
+        json=_payload("50505050-5050-4050-8050-505050505050", "I want a tour for 45 minutes."),
+    )
+    assert first.status_code == 200
+    assert first.json()["guard"] == {"decision": "clarify", "reason_code": "needs_clarification"}
+    assert "What interests you?" in first.json()["answer"]["text"]
+
+    app.dependency_overrides[get_concierge] = lambda: Concierge(
+        EraHistorian(RetrievalEngine()), tours=tours, tour_retrieval=RetrievalEngine(evidence)
+    )
+    try:
+        second = client.post(
+            "/api/v1/chat",
+            json={
+                **_payload("51515151-5151-4151-8151-515151515151", "History."),
+                "conversation_context": [
+                    {"role": "visitor", "content": "I want a tour for 45 minutes."},
+                    {"role": "concierge", "content": first.json()["answer"]["text"]},
+                ],
+            },
+        )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert second.status_code == 200
+    body = second.json()
+    assert body["status"] == "ok"
+    assert body["guard"] == {"decision": "allow", "reason_code": "supported"}
+    assert body["tour"]["stops"][0]["reason"] == "Grand Hall introduces visitors to the museum's collection."
+    assert body["citations"] == [
+        {"citation_id": "c1", "title": "GEM guide", "source_url": "https://example.test/gem-guide", "locale": "en"}
+    ]
+
+
+def test_tour_no_tour_fits_time_returns_available_durations(client):
+    """No authored tour fits the available time → qualify with available durations."""
+    tours = (
+        AuthoredTour(
+            tour_id="long-tour", name="Long Tour", duration_minutes=120,
+            interests=("history",),
+            stops=(AuthoredStop(place_id="hall", name="Grand Hall"),),
+        ),
+    )
+    app.dependency_overrides[get_concierge] = lambda: Concierge(
+        EraHistorian(RetrievalEngine()), tours=tours
+    )
+    try:
+        response = client.post(
+            "/api/v1/chat",
+            json=_payload("60606060-6060-4060-8060-606060606060", "I want a tour for 10 minutes and I am interested in history."),
+        )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "ok"
+    assert body["guard"] == {"decision": "qualify", "reason_code": "not_supported"}
+    assert "No authored tour fits the available time." in body["answer"]["text"]
+    assert "Available durations: 120 minutes." in body["answer"]["text"]
+    assert body["tour"] is None

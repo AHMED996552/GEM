@@ -6,6 +6,8 @@ conversation.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 from typing import Any, Protocol
 
 from sqlalchemy import text
@@ -46,7 +48,7 @@ class InMemoryConversationRepository:
 
 
 class PostgresConversationRepository:
-    """Load conversation messages from the PostgreSQL conversation store."""
+    """Load ephemeral conversation messages from the 24-hour sessions store."""
 
     def __init__(self, session: Any) -> None:
         self._session = session
@@ -54,38 +56,65 @@ class PostgresConversationRepository:
     async def list_messages(
         self, *, conversation_id: str, limit: int = 50
     ) -> tuple[ConversationMessage, ...]:
+        session_key = self._session_key(conversation_id)
         result = await self._session.execute(
             text("""
-                SELECT role, content, specialist, created_at
-                FROM conversation_messages
-                WHERE conversation_id::text = :conversation_id
-                ORDER BY created_at ASC
-                LIMIT :limit
+                SELECT state->'conversation' AS messages
+                FROM sessions
+                WHERE id_hash = :session_key
+                  AND expires_at > now()
             """),
-            {"conversation_id": conversation_id, "limit": limit},
+            {"session_key": session_key},
         )
-        return tuple(
-            ConversationMessage(
-                role=str(row["role"]),
-                content=str(row["content"]),
-                specialist=str(row["specialist"]) if row["specialist"] is not None else None,
-            )
-            for row in result.mappings().all()
-        )
+        row = result.mappings().first()
+        if row is None or not row["messages"]:
+            return ()
+        messages = row["messages"][-limit:]
+        return tuple(ConversationMessage(**message) for message in messages)
 
     async def append_message(
         self, *, conversation_id: str, message: ConversationMessage
     ) -> None:
+        session_key = self._session_key(conversation_id)
+        serialized = json.dumps(
+            {"role": message.role, "content": message.content, "specialist": message.specialist}
+        )
         await self._session.execute(
             text("""
-                INSERT INTO conversation_messages (conversation_id, role, content, specialist, created_at)
-                VALUES (:conversation_id, :role, :content, :specialist, now())
+                INSERT INTO sessions (id_hash, state, expires_at)
+                VALUES (
+                    :session_key,
+                    jsonb_build_object('conversation', jsonb_build_array(CAST(:message AS jsonb))),
+                    now() + interval '24 hours'
+                )
+                ON CONFLICT (id_hash) DO UPDATE
+                SET state = jsonb_set(
+                    sessions.state,
+                    '{conversation}',
+                    (
+                        SELECT COALESCE(jsonb_agg(item ORDER BY ordinal), '[]'::jsonb)
+                        FROM (
+                            SELECT item, ordinal
+                            FROM jsonb_array_elements(
+                                COALESCE(sessions.state->'conversation', '[]'::jsonb)
+                                || jsonb_build_array(CAST(:message AS jsonb))
+                            ) WITH ORDINALITY AS entries(item, ordinal)
+                            ORDER BY ordinal DESC
+                            LIMIT 20
+                        ) AS last_messages
+                    )
+                ),
+                expires_at = now() + interval '24 hours',
+                updated_at = now()
             """),
             {
-                "conversation_id": conversation_id,
-                "role": message.role,
-                "content": message.content,
-                "specialist": message.specialist,
+                "session_key": session_key,
+                "message": serialized,
             },
         )
         await self._session.commit()
+
+    @staticmethod
+    def _session_key(conversation_id: str) -> str:
+        """Hash the client conversation ID before using it as a session key."""
+        return hashlib.sha256(conversation_id.encode("utf-8")).hexdigest()
