@@ -7,9 +7,12 @@ from fastapi import APIRouter, Depends, Request, status
 from fastapi.responses import JSONResponse
 
 from app.concierge import Concierge
-from app.composition import Claim, compose_llm_history_candidate, compose_llm_translation
+from app.composition import compose_llm_history_candidate, compose_llm_translation
 from app.config import settings
 from app.contracts.chat import ChatRequest, ErrorBody, ErrorResponse
+from app.conversation_repository import (
+    ConversationRepository, InMemoryConversationRepository, PostgresConversationRepository,
+)
 from app.guard import Guard, InputGuardResult
 from app.fallback import FallbackHandler
 from app.idempotency import IdempotencyState, PostgresIdempotencyStore, StoredResponse
@@ -40,6 +43,7 @@ from app.tour_repository import InMemoryTourRepository, PostgresTourRepository
 router = APIRouter(prefix="/api/v1", tags=["chat"])
 # In-memory adapter is retained for isolated unit/API tests; production injects PostgreSQL below.
 rate_limiter = SlidingWindowRateLimiter(limit=settings.chat_rate_limit_per_minute, window_seconds=60)
+seed_conversation_repository = InMemoryConversationRepository()
 
 CHARACTER_METADATA = {
     "khufu": {"id": "khufu", "name": "Khufu", "label": "role-play", "era": "Old Kingdom"},
@@ -57,6 +61,7 @@ async def get_concierge() -> AsyncGenerator[Concierge, None]:
             character_guide=CharacterGuide(retrieval),
             tour_retrieval=retrieval,
             tour_repository=InMemoryTourRepository(),
+            conversation_repository=seed_conversation_repository,
         )
         return
 
@@ -69,6 +74,7 @@ async def get_concierge() -> AsyncGenerator[Concierge, None]:
             character_guide=CharacterGuide(retrieval),
             tour_retrieval=retrieval,
             tour_repository=PostgresTourRepository(session),
+            conversation_repository=PostgresConversationRepository(session),
         )
 
 
@@ -538,18 +544,7 @@ def _tour_response(request: ChatRequest, result) -> StoredResponse:
             decision, reason_code, tour, response_status = "qualify", "not_supported", None, "ok"
         else:
             assert planner_result.tour is not None
-            claims = tuple(
-                Claim(
-                    claim_id=f"tour-stop-{stop.order}",
-                    text=stop.reason,
-                    evidence_ids=tuple(item.chunk_id for item in stop.evidence),
-                )
-                for stop in planner_result.tour.stops
-                if stop.reason is not None
-            )
-            evidence = tuple(item for stop in planner_result.tour.stops for item in stop.evidence)
-            provenance = Guard.check_provenance(claims, evidence)
-            allowed_claims = set(provenance.allowed_claim_ids)
+
             tour = {
                 "tour_id": planner_result.tour.tour_id,
                 "name": planner_result.tour.name,
@@ -559,12 +554,16 @@ def _tour_response(request: ChatRequest, result) -> StoredResponse:
                         "place_id": stop.place_id,
                         "name": stop.name,
                         "reason": (
-                            stop.reason if f"tour-stop-{stop.order}" in allowed_claims else None
+                            stop.reason
+                            if stop.reason is not None and bool(stop.evidence) and stop.provenance_approved
+                            else None
                         ),
                         "evidence": [
                             {"content_id": item.content_id, "chunk_id": item.chunk_id, "locale": item.locale}
                             for item in stop.evidence
-                        ] if f"tour-stop-{stop.order}" in allowed_claims else [],
+                        ] if (
+                            stop.reason is not None and bool(stop.evidence) and stop.provenance_approved
+                        ) else [],
                         **({"location_note": "Location is not available."}
                            if stop.location_status == "unavailable" else {}),
                     }
@@ -572,33 +571,37 @@ def _tour_response(request: ChatRequest, result) -> StoredResponse:
                 ],
             }
             all_reasons_supported = bool(planner_result.tour.stops) and all(
-                stop.reason is not None
-                and stop.evidence
-                and f"tour-stop-{stop.order}" in allowed_claims
+                stop.provenance_approved and stop.reason is not None and bool(stop.evidence)
                 for stop in planner_result.tour.stops
             )
+            seen_sources: set[tuple[str, str]] = set()
+            for stop in planner_result.tour.stops:
+                if stop.reason is None or not stop.evidence or not stop.provenance_approved:
+                    continue
+                for evidence in stop.evidence:
+                    source_key = (evidence.source_id, evidence.source_url)
+                    if source_key in seen_sources:
+                        continue
+                    seen_sources.add(source_key)
+                    citations.append(
+                        {
+                            "citation_id": f"c{len(citations) + 1}",
+                            "title": evidence.source_title,
+                            "source_url": evidence.source_url,
+                            "locale": evidence.source_locale,
+                        }
+                    )
             if all_reasons_supported:
                 text = f"Here is the {planner_result.tour.name} tour."
-                seen_sources: set[tuple[str, str]] = set()
-                for stop in planner_result.tour.stops:
-                    for evidence in stop.evidence:
-                        source_key = (evidence.source_id, evidence.source_url)
-                        if source_key in seen_sources:
-                            continue
-                        seen_sources.add(source_key)
-                        citations.append(
-                            {
-                                "citation_id": f"c{len(citations) + 1}",
-                                "title": evidence.source_title,
-                                "source_url": evidence.source_url,
-                                "locale": evidence.locale,
-                            }
-                        )
                 decision, reason_code, response_status = "allow", "supported", "ok"
             else:
                 notes = []
                 for stop in planner_result.tour.stops:
-                    if stop.reason is None or f"tour-stop-{stop.order}" not in allowed_claims:
+                    if (
+                        stop.reason is None
+                        or not stop.evidence
+                        or not stop.provenance_approved
+                    ):
                         notes.append(f"No approved description is available for {stop.name}.")
                     if stop.location_status == "unavailable":
                         notes.append(f"The location of {stop.name} is not available.")
@@ -798,6 +801,7 @@ async def post_chat(
         character_id=request.character_id,
         request_id=str(request.request_id),
         trace_id=str(trace_id),
+        conversation_id=str(request.conversation_id) if request.conversation_id else None,
         conversation=tuple(
             ConversationMessage(
                 role=message.role,
@@ -894,6 +898,14 @@ async def post_chat(
             ),
         )
     _attach_trace_id(response, trace_id)
+    if request.conversation_id is not None:
+        answer = response.content.get("answer")
+        answer_text = answer.get("text") if isinstance(answer, dict) else None
+        await concierge.record_conversation_turns(
+            conversation_id=str(request.conversation_id),
+            visitor_message=request.message,
+            concierge_message=answer_text if isinstance(answer_text, str) else None,
+        )
     await idempotency_store.complete(request.request_id, response)
     _write_trace(request, response)
     return JSONResponse(status_code=response.status_code, content=response.content)

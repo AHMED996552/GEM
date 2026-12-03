@@ -2,17 +2,21 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from sqlalchemy import text
 
 from app.specialists.tour_planner import AuthoredStop, AuthoredTour
 
+TourEnvironment = Literal["public", "demo"]
+
 
 class TourRepository(Protocol):
     """Source of authored tours for the API and Concierge."""
 
-    async def list_tours(self, *, locale: str) -> tuple[AuthoredTour, ...]:
+    async def list_tours(
+        self, *, locale: str, environment: TourEnvironment
+    ) -> tuple[AuthoredTour, ...]:
         """Return tours with authored stops in their authored order."""
 
     async def location_statuses(
@@ -28,8 +32,11 @@ class InMemoryTourRepository:
         self._tours = tuple(tours)
         self._location_statuses = location_statuses or {}
 
-    async def list_tours(self, *, locale: str) -> tuple[AuthoredTour, ...]:
-        del locale
+    async def list_tours(
+        self, *, locale: str, environment: TourEnvironment
+    ) -> tuple[AuthoredTour, ...]:
+        del locale, environment
+        # Test/demo fixtures represent an already-approved authored catalogue.
         return self._tours
 
     async def location_statuses(
@@ -45,7 +52,9 @@ class PostgresTourRepository:
     def __init__(self, session: Any) -> None:
         self._session = session
 
-    async def list_tours(self, *, locale: str) -> tuple[AuthoredTour, ...]:
+    async def list_tours(
+        self, *, locale: str, environment: TourEnvironment
+    ) -> tuple[AuthoredTour, ...]:
         result = await self._session.execute(
             text(
                 """
@@ -66,9 +75,16 @@ class PostgresTourRepository:
                            '[]'::jsonb
                        ) AS stops
                 FROM tours t
+                JOIN approved_content ac
+                  ON ac.ref_tour_id = t.id
+                 AND (
+                     ac.approval_status = 'public_approved'
+                     OR (:environment = 'demo' AND ac.approval_status = 'demo_approved')
+                 )
                 JOIN tour_translations tt
                   ON tt.tour_id = t.id
                  AND tt.locale::text = :locale
+                 AND tt.review_status = 'reviewed'
                 LEFT JOIN tour_interests ti ON ti.tour_id = t.id
                 LEFT JOIN interests i ON i.id = ti.interest_id
                 LEFT JOIN tour_stops ts ON ts.tour_id = t.id
@@ -79,7 +95,7 @@ class PostgresTourRepository:
                 ORDER BY t.id
                 """
             ),
-            {"locale": locale},
+            {"locale": locale, "environment": environment},
         )
         return tuple(self._to_tour(row) for row in result.mappings().all())
 

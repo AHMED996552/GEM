@@ -13,6 +13,8 @@ class MapExplorer:
     """Read only approved places and stored neighbours from a supplied repository adapter."""
 
     def __init__(self, places: Iterable[ApprovedPlace] = (), *, max_nearby: int = 5) -> None:
+        if max_nearby < 0:
+            raise ValueError("max_nearby must not be negative")
         self._places = tuple(places)
         self._max_nearby = max_nearby
 
@@ -46,6 +48,8 @@ class MapExplorer:
     ) -> MapExplorerResult:
         """Resolve exact approved aliases, or expose ambiguity instead of guessing."""
         query = self._normalise(place_query)
+        if not query:
+            return MapExplorerResult(status="not_found", match="none")
         visible = tuple(
             place for place in self._places if place.locale == locale and self._is_visible(place, environment)
         )
@@ -78,5 +82,5 @@ class MapExplorer:
             source_ids=(place.source_id,),
             source_title=place.source_title,
             source_url=place.source_url,
-            source_locale=place.source_locale,
+            source_locale=place.source_locale or place.locale,
         )
