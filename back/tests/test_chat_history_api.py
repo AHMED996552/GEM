@@ -221,12 +221,12 @@ def place_client(client):
     place = ApprovedPlace(
         place_id="grand-hall", name="Grand Hall", locale="en", approval_status="public_approved",
         source_id="grand-hall-source", source_title="Grand Hall record",
-        source_url="https://example.test/places/grand-hall", location="Ground floor",
+        source_url="https://example.test/places/grand-hall", area_name="Atrium", room_code="GH-01",
         nearby_place_ids=("obelisk",),
     )
     nearby = ApprovedPlace(
         place_id="obelisk", name="Hanging Obelisk", locale="en", approval_status="public_approved",
-        source_id="obelisk-source", location="Ground floor",
+        source_id="obelisk-source", area_name="Atrium", room_code="HO-01",
     )
     app.dependency_overrides[get_concierge] = lambda: Concierge(
         EraHistorian(RetrievalEngine()), MapExplorer([place, nearby])
@@ -244,7 +244,7 @@ def test_location_answer_has_approved_location_neighbours_citation_and_allow(pla
     assert response.status_code == 200
     assert response.json()["guard"] == {"decision": "allow", "reason_code": "supported"}
     assert response.json()["answer"]["text"] == (
-        "Grand Hall is located at Ground floor. Nearby approved places: Hanging Obelisk."
+        "Grand Hall is in the Atrium, room GH-01. Nearby approved places: Hanging Obelisk."
     )
     assert response.json()["citations"] == [{
         "citation_id": "c1", "title": "Grand Hall record",
@@ -263,7 +263,7 @@ def test_location_follow_up_resolves_prior_visitor_place_and_returns_approved_ci
             "message": follow_up,
             "conversation_context": [
                 {"role": "visitor", "content": "Where is Grand Hall?"},
-                {"role": "concierge", "content": "Grand Hall is located at Ground floor."},
+                {"role": "concierge", "content": "Grand Hall is in the Atrium, room GH-01."},
             ],
         },
     )
@@ -271,7 +271,7 @@ def test_location_follow_up_resolves_prior_visitor_place_and_returns_approved_ci
     assert response.status_code == 200
     assert response.json()["guard"] == {"decision": "allow", "reason_code": "supported"}
     assert response.json()["answer"]["text"] == (
-        "Grand Hall is located at Ground floor. Nearby approved places: Hanging Obelisk."
+        "Grand Hall is in the Atrium, room GH-01. Nearby approved places: Hanging Obelisk."
     )
     assert response.json()["citations"] == [{
         "citation_id": "c1", "title": "Grand Hall record",
@@ -302,7 +302,7 @@ def test_location_follow_up_does_not_resolve_place_from_concierge_text(place_cli
 def test_unavailable_location_does_not_invent_coordinates_or_directions(client):
     place = ApprovedPlace(
         place_id="grand-hall", name="Grand Hall", locale="en", approval_status="public_approved",
-        source_id="grand-hall-source", location=None,
+        source_id="grand-hall-source",
     )
     app.dependency_overrides[get_concierge] = lambda: Concierge(
         EraHistorian(RetrievalEngine()), MapExplorer([place])
@@ -362,7 +362,7 @@ def test_compound_response_combines_grounded_history_location_and_both_citations
     place = ApprovedPlace(
         place_id="grand-hall", name="Grand Hall", locale="en", approval_status="public_approved",
         source_id="grand-hall-source", source_title="Grand Hall source",
-        source_url="https://example.test/grand-hall", location="Ground floor",
+        source_url="https://example.test/grand-hall", area_name="Atrium", room_code="GH-01",
     )
     app.dependency_overrides[get_concierge] = lambda: Concierge(
         EraHistorian(RetrievalEngine([history])), MapExplorer([place])
@@ -378,7 +378,7 @@ def test_compound_response_combines_grounded_history_location_and_both_citations
     assert response.status_code == 200
     assert response.json()["guard"] == {"decision": "allow", "reason_code": "supported"}
     assert response.json()["answer"]["text"] == (
-        "Khufu was a king of the Fourth Dynasty.\n\nGrand Hall is located at Ground floor."
+        "Khufu was a king of the Fourth Dynasty.\n\nGrand Hall is in the Atrium, room GH-01."
     )
     assert response.json()["citations"] == [
         {"citation_id": "c1", "title": "Khufu source", "source_url": "https://example.test/khufu", "locale": "en"},

@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import Iterable, Literal, Sequence
 
 from app.composition import Claim
+from app.contracts.map_explorer import MapPosition
 from app.contracts.retrieval import Environment, EvidenceItem
 from app.retrieval import RetrievalEngine
 from app.guard import Guard
@@ -89,6 +90,13 @@ class TourPlanningRequest:
         }
 
 
+def _map_position(status: str | None) -> MapPosition | None:
+    """Lift a stored status string into the shared position model, inventing nothing."""
+    if status is None:
+        return None
+    return MapPosition(status="approved" if status == "approved" else "unavailable")
+
+
 @dataclass(frozen=True)
 class PlannedStop:
     """A stop emitted by the Planner without altering the authored itinerary."""
@@ -98,8 +106,13 @@ class PlannedStop:
     name: str
     reason: str | None = None
     evidence: tuple[EvidenceItem, ...] = ()
-    location_status: Literal["approved", "unavailable"] | None = None
+    map_position: MapPosition | None = None
     provenance_approved: bool = True
+
+    @property
+    def location_status(self) -> Literal["approved", "unavailable"] | None:
+        """Flat view of the position, for callers written against the old field."""
+        return self.map_position.status if self.map_position else None
 
 
 @dataclass(frozen=True)
@@ -388,7 +401,9 @@ class TourPlanner:
                     name=stop.name,
                     reason=evidence[0].excerpt if evidence and evidence[0].excerpt else None,
                     evidence=evidence,
-                    location_status=(location_statuses or {}).get(stop.place_id),
+                    map_position=_map_position(
+                        (location_statuses or {}).get(stop.place_id)
+                    ),
                 )
             )
 
@@ -422,7 +437,7 @@ class TourPlanner:
                         name=stop.name,
                         reason=None,
                         evidence=(),
-                        location_status=stop.location_status,
+                        map_position=stop.map_position,
                         provenance_approved=False,
                     )
                 )

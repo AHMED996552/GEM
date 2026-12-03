@@ -22,8 +22,10 @@ from app.llm import LLMClient
 from app.retrieval import PostgresRetrievalEngine, RetrievalEngine
 from app.rate_limit import PostgresSlidingWindowRateLimiter, SlidingWindowRateLimiter
 from app.seed_content import approved_seed_evidence
+from app.seed_places import approved_seed_places
 from app.specialists.era_historian import EraHistorian
 from app.specialists.character_guide import CharacterGuide
+from app.specialists.map_explorer import MapExplorer
 from app.specialists.tour_planner import ConversationMessage
 from app.uc10_adapters import (
     EraHistorianAdapter,
@@ -53,6 +55,11 @@ CHARACTER_METADATA = {
 }
 
 
+def seed_map_explorer() -> MapExplorer:
+    """Build the Map Explorer over the approved seed places until a repository exists."""
+    return MapExplorer(approved_seed_places(), max_nearby=settings.max_nearby_places)
+
+
 async def _character_guide(default_retrieval) -> CharacterGuide:
     """Character Guide over the configured retrieval: the existing one, or the merged UC-7 corpus."""
     if settings.character_retrieval_backend != "uc7":
@@ -70,6 +77,7 @@ async def get_concierge() -> AsyncGenerator[Concierge, None]:
         retrieval = RetrievalEngine(approved_seed_evidence())
         yield Concierge(
             EraHistorian(retrieval),
+            map_explorer=seed_map_explorer(),
             character_guide=await _character_guide(retrieval),
             tour_retrieval=retrieval,
             tour_repository=InMemoryTourRepository(),
@@ -83,6 +91,7 @@ async def get_concierge() -> AsyncGenerator[Concierge, None]:
         retrieval = PostgresRetrievalEngine(session)
         yield Concierge(
             EraHistorian(retrieval),
+            map_explorer=seed_map_explorer(),
             character_guide=await _character_guide(retrieval),
             tour_retrieval=retrieval,
             tour_repository=PostgresTourRepository(session),
@@ -399,28 +408,92 @@ def _degraded_history_response(request: ChatRequest, result) -> StoredResponse |
     )
 
 
-def _location_response(request: ChatRequest, result) -> StoredResponse:
+_LOCATION_TEXT = {
+    "en": {
+        "in_area_room": "in the {area}, room {room}",
+        "in_area": "in the {area}",
+        "in_room": "in room {room}",
+        "located": "{name} is {phrase}.",
+        "nearby": " Nearby approved places: {names}.",
+        "separator": ", ",
+        "place_unavailable": "The location of {name} is not available in approved content.",
+        "place_not_found": "The requested place is not available in approved content.",
+        "location_not_found": "The requested location is not available in approved content.",
+        "choose": "Please choose between: {choices}.",
+        "no_directions": " Step-by-step directions are not available.",
+    },
+    "ar": {
+        "in_area_room": "في {area}، غرفة {room}",
+        "in_area": "في {area}",
+        "in_room": "في غرفة {room}",
+        "located": "{name} {phrase}.",
+        "nearby": " أماكن معتمدة قريبة: {names}.",
+        "separator": "، ",
+        "place_unavailable": "موقع {name} غير متوفر في المحتوى المعتمد.",
+        "place_not_found": "المكان المطلوب غير متوفر في المحتوى المعتمد.",
+        "location_not_found": "الموقع المطلوب غير متوفر في المحتوى المعتمد.",
+        "choose": "يُرجى الاختيار بين: {choices}.",
+        "no_directions": " إرشادات السير خطوة بخطوة غير متوفرة.",
+    },
+}
+
+
+def _location_phrase(place, locale: str) -> str:
+    """Render the approved textual location in the visitor locale, inventing no position."""
+    text = _LOCATION_TEXT[locale]
+    if place.area_name and place.room_code:
+        return text["in_area_room"].format(area=place.area_name, room=place.room_code)
+    if place.area_name:
+        return text["in_area"].format(area=place.area_name)
+    return text["in_room"].format(room=place.room_code)
+
+
+def _place_block(map_result) -> dict:
+    """Expose the deterministic place data so a client can render it without parsing prose."""
+    place = map_result.place
+    position = place.map_position if place else None
+    return {
+        "status": map_result.status,
+        "place_id": place.place_id if place else None,
+        "name": place.name if place else None,
+        "area_name": place.area_name if place else None,
+        "room_code": place.room_code if place else None,
+        "location_status": place.location_status if place else None,
+        "map_position": {
+            "status": position.status,
+            "map_x": position.map_x,
+            "map_y": position.map_y,
+        } if position else None,
+        "nearby": [{"place_id": item.place_id, "name": item.name} for item in map_result.nearby],
+        "candidates": [{"place_id": item.place_id, "name": item.name} for item in map_result.candidates],
+    }
+
+
+def _location_response(request: ChatRequest, result, *, directions: bool = False) -> StoredResponse:
     """Serialize deterministic Map Explorer data without adding inferred location facts."""
     assert result.map_result is not None
     map_result = result.map_result
+    strings = _LOCATION_TEXT[request.locale]
     if result.status == "clarify":
-        choices = ", ".join(candidate.name for candidate in map_result.candidates)
-        text = f"Please choose between: {choices}."
+        choices = strings["separator"].join(candidate.name for candidate in map_result.candidates)
+        text = strings["choose"].format(choices=choices)
         decision, reason_code, citations = "clarify", "ambiguous_place", []
     elif result.status == "not_found":
-        text = "The requested place is not available in approved content."
+        text = strings["place_not_found"]
         decision, reason_code, citations = "qualify", "not_supported", []
     else:
         assert map_result.place is not None
         place = map_result.place
         if place.location_status == "unavailable":
-            text = f"The location of {place.name} is not available in approved content."
+            text = strings["place_unavailable"].format(name=place.name)
             decision, reason_code = "qualify", "not_supported"
         else:
-            nearby_names = ", ".join(nearby.name for nearby in map_result.nearby)
-            text = f"{place.name} is located at {place.location}."
-            if nearby_names:
-                text += f" Nearby approved places: {nearby_names}."
+            text = strings["located"].format(
+                name=place.name, phrase=_location_phrase(place, request.locale)
+            )
+            if map_result.nearby:
+                nearby_names = strings["separator"].join(nearby.name for nearby in map_result.nearby)
+                text += strings["nearby"].format(names=nearby_names)
             decision, reason_code = "allow", "supported"
         citations = [
             {
@@ -430,6 +503,10 @@ def _location_response(request: ChatRequest, result) -> StoredResponse:
                 "locale": map_result.source_locale,
             }
         ] if map_result.source_ids and map_result.source_title and map_result.source_url and map_result.source_locale else []
+
+    if directions and result.status != "clarify":
+        text += strings["no_directions"]
+        decision, reason_code = "redirect", "directions_not_supported"
 
     safety = Guard.check_output_safety(text)
     if safety.decision == "block":
@@ -443,6 +520,7 @@ def _location_response(request: ChatRequest, result) -> StoredResponse:
             "status": "ok",
             "answer": {"text": text, "locale": request.locale, "translation_status": "original"},
             "citations": citations,
+            "place": _place_block(map_result),
             "guard": {"decision": decision, "reason_code": reason_code},
             "trace": {"plan": [{"specialist": entry.specialist, "status": entry.status} for entry in result.plan]},
             "proposed_actions": [],
@@ -450,7 +528,7 @@ def _location_response(request: ChatRequest, result) -> StoredResponse:
     )
 
 
-def _compound_response(request: ChatRequest, result) -> StoredResponse:
+def _compound_response(request: ChatRequest, result, *, directions: bool = False) -> StoredResponse:
     """Combine already-checked historical claims with deterministic place data."""
     assert result.answer is not None
     assert result.map_result is not None
@@ -465,20 +543,24 @@ def _compound_response(request: ChatRequest, result) -> StoredResponse:
         }
         for citation in history.citations
     ]
+    strings = _LOCATION_TEXT[request.locale]
     if result.status == "clarify":
-        choices = ", ".join(candidate.name for candidate in map_result.candidates)
-        text = f"{history.text}\n\nPlease choose between: {choices}."
+        choices = strings["separator"].join(candidate.name for candidate in map_result.candidates)
+        text = f"{history.text}\n\n" + strings["choose"].format(choices=choices)
         decision, reason_code = "clarify", "ambiguous_place"
     elif map_result.place is None or map_result.place.location_status == "unavailable":
-        location_text = "The requested location is not available in approved content."
+        location_text = strings["location_not_found"]
         text = f"{history.text}\n\n{location_text}"
         decision = "qualify"
         reason_code = "not_supported"
     else:
-        nearby_names = ", ".join(nearby.name for nearby in map_result.nearby)
-        location_text = f"{map_result.place.name} is located at {map_result.place.location}."
-        if nearby_names:
-            location_text += f" Nearby approved places: {nearby_names}."
+        location_text = strings["located"].format(
+            name=map_result.place.name,
+            phrase=_location_phrase(map_result.place, request.locale),
+        )
+        if map_result.nearby:
+            nearby_names = strings["separator"].join(nearby.name for nearby in map_result.nearby)
+            location_text += strings["nearby"].format(names=nearby_names)
         text = f"{history.text}\n\n{location_text}"
         if map_result.source_ids and map_result.source_title and map_result.source_url and map_result.source_locale:
             citations.append(
@@ -491,6 +573,10 @@ def _compound_response(request: ChatRequest, result) -> StoredResponse:
             )
         decision = "allow" if history.decision == "allow" else "qualify"
         reason_code = "supported" if decision == "allow" else "not_supported"
+
+    if directions and result.status != "clarify":
+        text += strings["no_directions"]
+        decision, reason_code = "redirect", "directions_not_supported"
 
     safety = Guard.check_output_safety(text)
     if safety.decision == "block":
@@ -508,6 +594,7 @@ def _compound_response(request: ChatRequest, result) -> StoredResponse:
                 "translation_status": history.translation_status,
             },
             "citations": citations,
+            "place": _place_block(map_result),
             "guard": {"decision": decision, "reason_code": reason_code},
             "trace": {"plan": [{"specialist": entry.specialist, "status": entry.status} for entry in result.plan]},
             "proposed_actions": [],
@@ -577,7 +664,7 @@ def _tour_response(request: ChatRequest, result) -> StoredResponse:
                             stop.reason is not None and bool(stop.evidence) and stop.provenance_approved
                         ) else [],
                         **({"location_note": "Location is not available."}
-                           if stop.location_status == "unavailable" else {}),
+                           if stop.map_position and stop.map_position.status == "unavailable" else {}),
                     }
                     for stop in planner_result.tour.stops
                 ],
@@ -615,7 +702,7 @@ def _tour_response(request: ChatRequest, result) -> StoredResponse:
                         or not stop.provenance_approved
                     ):
                         notes.append(f"No approved description is available for {stop.name}.")
-                    if stop.location_status == "unavailable":
+                    if stop.map_position and stop.map_position.status == "unavailable":
                         notes.append(f"The location of {stop.name} is not available.")
                 text = f"Here is the {planner_result.tour.name} tour. " + " ".join(notes)
                 decision, reason_code, response_status = "qualify", "not_supported", "partial"
@@ -779,7 +866,15 @@ async def post_chat(
         and guard_result.decision == "redirect"
         and guard_result.reason_code == "out_of_scope"
     )
-    if guard_result.decision != "allow" and not character_out_of_scope_exception:
+    directions_request = (
+        guard_result.decision == "redirect"
+        and guard_result.reason_code == "directions_not_supported"
+    )
+    if (
+        guard_result.decision != "allow"
+        and not character_out_of_scope_exception
+        and not directions_request
+    ):
         response = _attach_trace_id(_guard_response(request, guard_result), trace_id)
         await idempotency_store.complete(request.request_id, response)
         _write_trace(request, response)
@@ -826,10 +921,10 @@ async def post_chat(
     if result.intent == "history":
         response = await _history_response(request, result, llm_client, trace_id=trace_id)
     elif result.intent == "location":
-        response = _location_response(request, result)
+        response = _location_response(request, result, directions=directions_request)
     elif result.intent == "history_and_location":
         if result.status == "clarify":
-            response = _compound_response(request, result)
+            response = _compound_response(request, result, directions=directions_request)
         else:
             historian_adapter = EraHistorianAdapter(
                 concierge._era_historian,
@@ -903,7 +998,9 @@ async def post_chat(
     else:
         response = _guard_response(
             request,
-            InputGuardResult(
+            guard_result
+            if directions_request
+            else InputGuardResult(
                 decision="redirect",
                 reason_code="out_of_scope",
                 answer="I can help with GEM history and museum topics.",

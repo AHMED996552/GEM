@@ -1,6 +1,8 @@
 import React, { FormEvent, useEffect, useId, useRef, useState } from 'react'
 
 import { ApiClient } from '../../api/client'
+import { GuardState } from '../../components'
+import { PlaceAnswer, type PlaceBlock } from '../places'
 
 type Locale = 'ar' | 'en'
 
@@ -47,6 +49,7 @@ interface ChatResponse {
   citations?: Citation[]
   character?: CharacterMetadata
   tour?: Tour | null
+  place?: PlaceBlock | null
   guard?: { decision: 'allow' | 'qualify' | 'clarify' | 'redirect' | 'block'; reason_code: string }
   proposed_actions?: Array<{ type: string }>
   error?: { code: string; message: string; retry_after_seconds?: number }
@@ -263,9 +266,7 @@ export const Chat: React.FC = () => {
           {error && <p className="error-message" role="alert">{error.message}</p>}
           {answer && (
             <>
-              <div className={`guard-status guard-${response?.guard?.decision ?? 'unknown'}`}>
-                {response?.guard?.decision ?? 'response'}
-              </div>
+              <GuardState decision={response?.guard?.decision} locale={locale} />
               {response?.character && (
                 <p className="character-context">
                   <span className="character-label">{response.character.label}</span>
@@ -276,6 +277,7 @@ export const Chat: React.FC = () => {
                 <p className="translation-label">machine translation, not reviewed</p>
               )}
               <p className="answer-text">{answer.text}</p>
+              <PlaceAnswer block={response?.place} locale={locale} onChoose={(question) => void send(question)} />
               {response?.tour && (
                 <section className="tour-itinerary" aria-labelledby="tour-title">
                   <h2 id="tour-title">{response.tour.name}</h2>

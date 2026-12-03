@@ -19,6 +19,8 @@ class Settings(BaseSettings):
     content_environment: str = "public"
     chat_rate_limit_per_minute: int = 20
     max_nearby_places: int = 5
+    tours_page_size_default: int = 20
+    tours_page_size_max: int = 100
     content_retrieval_backend: Literal["seed", "postgres"] = "seed"
     # Character Guide retrieval: "seed" keeps the existing evidence source; "uc7" uses the UC-7 corpus
     # (Arabic-aware keyword search, plus pgvector/e5 hybrid when uc7_embeddings="e5").

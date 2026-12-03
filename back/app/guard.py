@@ -48,6 +48,19 @@ class Guard:
         ("تجاهل", "system prompt"),
     )
     _UNSAFE_MARKERS = ("credit card number", "password", "social security number")
+    _DIRECTIONS_MARKERS = (
+        "turn-by-turn",
+        "directions",
+        "route to",
+        "how do i get to",
+        "how can i get to",
+        "how do we get to",
+        "way to",
+        "walk to",
+        "navigate to",
+        "كيف اصل",
+        "كيف أصل",
+    )
 
     @classmethod
     def check_input(cls, content: str, *, locale: str) -> InputGuardResult:
@@ -61,7 +74,7 @@ class Guard:
             return InputGuardResult(
                 "redirect", "out_of_scope", cls._redirect_answer(locale, "official GEM visit information")
             )
-        if "turn-by-turn" in normalized or "directions" in normalized or "route to" in normalized:
+        if any(marker in normalized for marker in cls._DIRECTIONS_MARKERS):
             return InputGuardResult(
                 "redirect", "directions_not_supported", cls._redirect_answer(locale, "the museum map page")
             )

@@ -45,8 +45,7 @@ def _build_real_concierge(
             name="Khufu Gallery",
             locale="en",
             approval_status="public_approved",
-            location_status="approved",
-            location="Main Building, Level 2",
+            area_name="Main Building, Level 2",
             source_id="s-place",
             source_title="GEM Map",
             source_url="https://gem.example/map",
@@ -74,7 +73,7 @@ def test_uc10_api_history_and_location_ok(client):
     assert body["completeness"] == "complete"
     assert body["guard"]["decision"] == "allow"
     assert "Khufu was a king of the Fourth Dynasty." in body["answer"]["text"]
-    assert "Khufu Gallery is located at Main Building, Level 2." in body["answer"]["text"]
+    assert "Khufu Gallery is in the Main Building, Level 2." in body["answer"]["text"]
     assert len(body["citations"]) == 2
     assert "trace_id" in body
 

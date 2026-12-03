@@ -123,7 +123,14 @@ class MapExplorerAdapter:
                 "source_url": f"place:{result.place.place_id}",
                 "locale": self._locale,
             }
-        text = f"{result.place.name} is located at {result.place.location}."
+        place = result.place
+        if place.area_name and place.room_code:
+            where = f"in the {place.area_name}, room {place.room_code}"
+        elif place.area_name:
+            where = f"in the {place.area_name}"
+        else:
+            where = f"in room {place.room_code}"
+        text = f"{place.name} is {where}."
         if result.nearby:
             nearby_names = ", ".join(n.name for n in result.nearby)
             text += f" Nearby approved places: {nearby_names}."

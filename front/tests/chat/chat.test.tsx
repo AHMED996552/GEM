@@ -72,6 +72,6 @@ describe('chat keyboard accessibility', () => {
 
   it('keeps a visible keyboard-focus outline in the chat stylesheet', () => {
     const appStyles = readFileSync(resolve(process.cwd(), 'src/app/app.css'), 'utf8')
-    expect(appStyles).toMatch(/:focus-visible\s*\{[^}]*outline:\s*3px solid #[\da-f]{6}[^}]*\}/i)
+    expect(appStyles).toMatch(/:focus-visible\s*\{[^}]*outline:\s*3px solid (?:#[\da-f]{6}|var\(--[\w-]+\))[^}]*\}/i)
   })
 })
