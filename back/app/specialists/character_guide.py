@@ -1,6 +1,7 @@
 """Evidence-backed Character Guide paths for the currently approved characters."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 import re
 from typing import Literal
@@ -23,8 +24,15 @@ class CharacterGuideResponse:
 class CharacterGuide:
     """Answer approved in-era character questions from their own evidence only."""
 
-    def __init__(self, retrieval: RetrievalEngine | None = None) -> None:
+    def __init__(
+        self,
+        retrieval: RetrievalEngine | None = None,
+        *,
+        extra_out_of_era: Callable[[str, str], bool] | None = None,
+    ) -> None:
         self._retrieval = retrieval or RetrievalEngine()
+        # Optional extra era check (query, character_id) -> bool, e.g. the UC-7 Arabic and later-figure rules.
+        self._extra_out_of_era = extra_out_of_era
 
     _MODERN_OUT_OF_ERA_MARKERS = (
         "iphone", "phone", "football", "football match", "internet", "computer", "television",
@@ -76,6 +84,7 @@ class CharacterGuide:
         if (
             any(marker in normalized for marker in self._MODERN_OUT_OF_ERA_MARKERS)
             or self._is_explicitly_post_lifetime(normalized)
+            or (self._extra_out_of_era is not None and self._extra_out_of_era(query, character_id))
         ):
             return CharacterGuideResponse(character_id=character_id, status="out_of_era")
         retrieved = await self._retrieval.retrieve(

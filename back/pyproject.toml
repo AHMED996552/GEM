@@ -22,6 +22,13 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# UC-7 character retrieval with pgvector + multilingual-e5-small (CHARACTER_RETRIEVAL_BACKEND=uc7, UC7_EMBEDDINGS=e5)
+uc7 = [
+    "psycopg[binary]>=3.1",
+    "pgvector>=0.2.5",
+    "onnxruntime>=1.17",
+    "tokenizers>=0.15",
+]
 dev = [
     "pytest>=8.0.0",
     "pytest-asyncio>=0.23.0",
