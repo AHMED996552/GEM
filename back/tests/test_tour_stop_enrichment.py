@@ -1,4 +1,5 @@
 """UC-08 per-stop public response behavior."""
+from app.contracts.map_explorer import MapPosition
 from app.api.chat import _tour_response
 from app.concierge import ConciergeResult, SpecialistPlanEntry
 from app.contracts.chat import ChatRequest
@@ -17,7 +18,7 @@ def test_tour_response_notes_missing_description_and_location() -> None:
         status="ok", message="Here is the History tour.",
         tour=TourPlan(
             tour_id="t-001", name="History tour",
-            stops=(PlannedStop(1, "p-001", "Grand Hall", location_status="unavailable"),),
+            stops=(PlannedStop(1, "p-001", "Grand Hall", map_position=MapPosition(status="unavailable")),),
         ),
     )
     response = _tour_response(

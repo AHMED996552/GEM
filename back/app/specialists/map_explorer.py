@@ -5,7 +5,7 @@ import re
 import unicodedata
 from collections.abc import Iterable
 
-from app.contracts.map_explorer import ApprovedPlace, MapExplorerResult, PlaceSummary
+from app.contracts.map_explorer import ApprovedPlace, MapExplorerResult, MapPosition, PlaceSummary
 from app.contracts.retrieval import Environment
 
 
@@ -25,6 +25,55 @@ class MapExplorer:
         return " ".join(re.findall(r"[^\W_]+", value))
 
     @staticmethod
+    def _edit_distance(left: str, right: str, budget: int) -> int:
+        """Bounded Levenshtein distance; stops as soon as the budget is exceeded."""
+        if abs(len(left) - len(right)) > budget:
+            return budget + 1
+        previous = list(range(len(right) + 1))
+        for index, left_character in enumerate(left, start=1):
+            current = [index]
+            for position, right_character in enumerate(right, start=1):
+                current.append(
+                    min(
+                        previous[position] + 1,
+                        current[position - 1] + 1,
+                        previous[position - 1] + (left_character != right_character),
+                    )
+                )
+            if min(current) > budget:
+                return budget + 1
+            previous = current
+        return previous[-1]
+
+    @classmethod
+    def _candidates(
+        cls, place_query: str, visible: tuple[ApprovedPlace, ...]
+    ) -> tuple[ApprovedPlace, ...]:
+        """Match by exact alias, then normalised exact, then a bounded fuzzy distance."""
+        exact = tuple(place for place in visible if place_query in (place.name, *place.aliases))
+        if exact:
+            return exact
+        query = cls._normalise(place_query)
+        normalised = tuple(
+            place
+            for place in visible
+            if query in {cls._normalise(name) for name in (place.name, *place.aliases)}
+        )
+        if normalised:
+            return normalised
+        budget = len(query) // 5
+        if budget < 1:
+            return ()
+        return tuple(
+            place
+            for place in visible
+            if any(
+                cls._edit_distance(query, cls._normalise(name), budget) <= budget
+                for name in (place.name, *place.aliases)
+            )
+        )
+
+    @staticmethod
     def _is_visible(place: ApprovedPlace, environment: Environment) -> bool:
         return place.approval_status == "public_approved" or (
             environment == "demo" and place.approval_status == "demo_approved"
@@ -32,28 +81,30 @@ class MapExplorer:
 
     @staticmethod
     def _summary(place: ApprovedPlace, *, include_location: bool = False) -> PlaceSummary:
-        if include_location:
-            return PlaceSummary(
-                place_id=place.place_id,
-                name=place.name,
-                location_status="approved" if place.location else "unavailable",
-                location=place.location,
-            )
-        return PlaceSummary(place_id=place.place_id, name=place.name)
+        if not include_location:
+            return PlaceSummary(place_id=place.place_id, name=place.name)
+        verified = place.position_status == "verified"
+        return PlaceSummary(
+            place_id=place.place_id,
+            name=place.name,
+            location_status="approved" if place.area_name or place.room_code else "unavailable",
+            area_name=place.area_name,
+            room_code=place.room_code,
+            map_position=MapPosition(
+                status="approved" if verified else "unavailable",
+                map_x=place.map_x if verified else None,
+                map_y=place.map_y if verified else None,
+            ),
+        )
 
     async def find_place(
         self, place_query: str, *, locale: str, environment: Environment
     ) -> MapExplorerResult:
-        """Resolve exact approved aliases, or expose ambiguity instead of guessing."""
-        query = self._normalise(place_query)
+        """Resolve approved aliases by the ordered match tiers, never by guessing."""
         visible = tuple(
             place for place in self._places if place.locale == locale and self._is_visible(place, environment)
         )
-        matches = tuple(
-            place
-            for place in visible
-            if query in {self._normalise(name) for name in (place.name, *place.aliases)}
-        )
+        matches = self._candidates(place_query, visible)
         if not matches:
             return MapExplorerResult(status="not_found", match="none")
         if len(matches) > 1:

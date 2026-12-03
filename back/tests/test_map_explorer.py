@@ -13,7 +13,8 @@ def _place(**overrides: object) -> ApprovedPlace:
         "locale": "en",
         "approval_status": "public_approved",
         "source_id": "source-grand-hall",
-        "location": "Ground floor",
+        "area_name": "Atrium",
+        "room_code": "GH-01",
         "nearby_place_ids": ("hanging-obelisk",),
     }
     values.update(overrides)
@@ -32,21 +33,25 @@ async def test_known_approved_place_returns_stored_location_neighbours_and_sourc
     assert result.status == "ok"
     assert result.place is not None
     assert result.place.location_status == "approved"
-    assert result.place.location == "Ground floor"
+    assert result.place.area_name == "Atrium"
+    assert result.place.room_code == "GH-01"
     assert [place.name for place in result.nearby] == ["Hanging Obelisk"]
     assert result.source_ids == ("source-grand-hall",)
 
 
 @pytest.mark.asyncio
 async def test_no_location_is_unavailable_without_coordinates_or_directions():
-    explorer = MapExplorer([_place(location=None)])
+    explorer = MapExplorer([_place(area_name=None, room_code=None)])
 
     result = await explorer.find_place("Grand Hall", locale="en", environment="public")
 
     assert result.status == "ok"
     assert result.place is not None
     assert result.place.location_status == "unavailable"
-    assert result.place.location is None
+    assert result.place.area_name is None
+    assert result.place.room_code is None
+    assert result.place.map_position.status == "unavailable"
+    assert result.place.map_position.map_x is None
 
 
 @pytest.mark.asyncio

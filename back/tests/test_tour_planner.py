@@ -249,4 +249,5 @@ async def test_enrichment_uses_authored_place_id_and_marks_unavailable_location(
     assert response.tour is not None
     assert response.tour.stops[0].reason == "Approved description for this place."
     assert response.tour.stops[0].evidence[0].content_id == "content-42"
-    assert response.tour.stops[0].location_status == "unavailable"
+    assert response.tour.stops[0].map_position is not None
+    assert response.tour.stops[0].map_position.status == "unavailable"

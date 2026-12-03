@@ -1,2 +1,1 @@
-// Shared components entry placeholder
-export {}
+export { GuardState } from './GuardState'

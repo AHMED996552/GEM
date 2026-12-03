@@ -1,2 +1,1 @@
-// Feature entry point placeholder: tour
-export {}
+export { TourFollower } from './TourFollower'

@@ -78,7 +78,7 @@ def _map_explorer() -> MapExplorer:
     return MapExplorer([
         ApprovedPlace(
             place_id="grand-hall", name="Grand Hall", locale="en",
-            approval_status="public_approved", source_id="grand-hall-source", location="Ground floor",
+            approval_status="public_approved", source_id="grand-hall-source", area_name="Atrium", room_code="GH-01",
         )
     ])
 
@@ -94,7 +94,7 @@ async def test_location_question_calls_only_map_explorer():
     assert [entry.specialist for entry in result.plan] == ["map_explorer"]
     assert result.map_result is not None
     assert result.map_result.place is not None
-    assert result.map_result.place.location == "Ground floor"
+    assert result.map_result.place.area_name == "Atrium"
 
 
 @pytest.mark.asyncio

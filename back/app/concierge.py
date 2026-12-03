@@ -74,19 +74,63 @@ class Concierge:
         normalized = " ".join(query.casefold().split())
         return any(term in normalized for term in cls._HISTORY_TERMS)
 
+    _LOCATION_PREFIXES = (
+        "give me directions to ",
+        "where can i find ",
+        "where do i find ",
+        "where exactly is ",
+        "how do i get to ",
+        "how can i get to ",
+        "how do we get to ",
+        "how do i find ",
+        "what is the way to ",
+        "what's the way to ",
+        "directions to ",
+        "navigate to ",
+        "route to ",
+        "walk to ",
+        "what is close to ",
+        "what's close to ",
+        "what is next to ",
+        "what's next to ",
+        "what is near ",
+        "what's near ",
+        "where are ",
+        "where is ",
+        "where's ",
+    )
+    _LOCATION_PREFIXES_AR = (
+        "ما القريب من ",
+        "ما القريب من ",
+        "كيف أصل إلى ",
+        "كيف اصل الى ",
+        "أين يوجد ",
+        "أين توجد ",
+        "أين تقع ",
+        "أين يقع ",
+        "أين مكان ",
+        "اين يوجد ",
+        "اين توجد ",
+        "أين ",
+        "اين ",
+    )
+
     @staticmethod
-    def _location_place_query(query: str) -> str | None:
-        """Extract the explicit place phrase from the small deterministic location taxonomy."""
+    def _trim_place(value: str) -> str | None:
+        """Trim surrounding punctuation without altering the place name itself."""
+        return value.strip().rstrip("؟?.!,: ").strip() or None
+
+    @classmethod
+    def _location_place_query(cls, query: str) -> str | None:
+        """Extract the explicit place phrase from the deterministic location taxonomy."""
         normalized = " ".join(query.strip().split())
         lowered = normalized.casefold()
-        prefixes = ("where is ", "where's ", "what is near ", "what's near ")
-        for prefix in prefixes:
+        for prefix in cls._LOCATION_PREFIXES:
             if lowered.startswith(prefix):
-                return normalized[len(prefix):].rstrip("?.! ") or None
-        if normalized.startswith("أين "):
-            return normalized.removeprefix("أين ").rstrip("؟?.! ") or None
-        if normalized.startswith("ما القريب من "):
-            return normalized.removeprefix("ما القريب من ").rstrip("؟?.! ") or None
+                return cls._trim_place(normalized[len(prefix):])
+        for prefix in cls._LOCATION_PREFIXES_AR:
+            if normalized.startswith(prefix):
+                return cls._trim_place(normalized[len(prefix):])
         return None
 
     @staticmethod
@@ -175,7 +219,7 @@ class Concierge:
                 message.content for message in conversation if message.role == "visitor"
             ) + (query,)
             tours = (
-                await self._tour_repository.list_tours(locale=locale)
+                await self._tour_repository.list_tours(locale=locale, environment=environment)
                 if self._tour_repository is not None
                 else self._tours
             )
