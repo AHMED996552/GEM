@@ -20,6 +20,13 @@ class Settings(BaseSettings):
     chat_rate_limit_per_minute: int = 20
     max_nearby_places: int = 5
     content_retrieval_backend: Literal["seed", "postgres"] = "seed"
+    # Character Guide retrieval: "seed" keeps the existing evidence source; "uc7" uses the UC-7 corpus
+    # (Arabic-aware keyword search, plus pgvector/e5 hybrid when uc7_embeddings="e5").
+    character_retrieval_backend: Literal["seed", "uc7"] = "seed"
+    uc7_embeddings: Literal["none", "e5"] = "none"
+    uc7_pg_dsn: str | None = None            # psycopg DSN; defaults to database_url without "+asyncpg"
+    uc7_vector_min_sim: float | None = None  # None -> GEM_VECTOR_MIN_SIM or 0.80 (tuned for multilingual-e5-small only)
+    uc7_dev_index_drafts: bool = False       # serve Draft records (never when content_environment is "public")
     openai_api_key: SecretStr | None = None
     openai_model: str = "gpt-6.2-astra"
     sovereign_api: SecretStr | None = None
