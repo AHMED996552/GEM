@@ -24,7 +24,7 @@ class ApprovedPlace(BaseModel):
     source_id: str
     source_title: str = "Approved place record"
     source_url: str = ""
-    source_locale: Literal["ar", "en"] = "en"
+    source_locale: Literal["ar", "en"] | None = None
     area_name: str | None = None
     room_code: str | None = None
     position_status: PositionStatus = "unavailable"

@@ -18,7 +18,7 @@ def test_tour_response_notes_missing_description_and_location() -> None:
         status="ok", message="Here is the History tour.",
         tour=TourPlan(
             tour_id="t-001", name="History tour",
-            stops=(PlannedStop(1, "p-001", "Grand Hall", map_position=MapPosition(status="unavailable")),),
+            stops=(PlannedStop(1, "p-001", "Grand Hall", map_position=MapPosition(status="unavailable"), provenance_approved=False),),
         ),
     )
     response = _tour_response(
@@ -45,7 +45,7 @@ def test_tour_response_removes_reason_that_fails_provenance() -> None:
     )
     planner = TourPlanningResponse(
         contract_version="1.0", request_id="request", trace_id="trace", specialist="tour_planner", status="ok", message="",
-        tour=TourPlan("t-001", "History tour", (PlannedStop(1, "p-001", "Grand Hall", "Invented reason.", (evidence,)),)),
+        tour=TourPlan("t-001", "History tour", (PlannedStop(1, "p-001", "Grand Hall", "Invented reason.", (evidence,), provenance_approved=False),)),
     )
     response = _tour_response(request, ConciergeResult(intent="tour", status="ok", tour_result=planner))
 

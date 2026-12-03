@@ -8,7 +8,7 @@ from app.contracts.map_explorer import MapPosition
 from app.contracts.tours import TourRecord, TourStopRecord
 from app.main import app
 from app.seed_places import approved_seed_places
-from app.seed_tours import approved_seed_tours
+from app.seed_tour_content import approved_seed_tours
 from app.tour_repository import InMemoryTourRepository
 
 

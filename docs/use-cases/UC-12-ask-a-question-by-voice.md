@@ -7,7 +7,7 @@
 | Priority            | Rank 10, weight 9 (Section 5)                                                                                    |
 | Goal                | Ask a question by voice                                                                                          |
 | Primary actor       | Visitor                                                                                                          |
-| Supporting systems  | STT / TTS provider                                                                                               |
+| Supporting systems  | Local STT / TTS models                                                                                           |
 | Linked requirements | REQ16, REQ18, REQ26                                                                                              |
 | Delivery            | Only if time remains: Home and Explore pages, Leaflet map, tours UI, accounts, voice (tasks 20–24, Section 6.5). |
 
@@ -63,7 +63,7 @@ REQ27, REQ28 and REQ29 apply across every use case (Section 4.2).
 
       @REQ16
       Scenario: Speech recognition fails
-        Given the speech-to-text service is unavailable
+        Given the local speech recognition model is unavailable
         When the visitor records a question
         Then a message states that voice input failed
         And the visitor can type the question instead
@@ -83,9 +83,13 @@ REQ27, REQ28 and REQ29 apply across every use case (Section 4.2).
 | `POST /api/v1/voice/transcribe` | Multipart: `audio` (one question) and `locale` | `{ "request_id", "transcript", "locale" }` |
 | `POST /api/v1/voice/speak`      | `{ "request_id", "text", "locale" }`           | Audio of the text                          |
 
-The audio is processed and deleted. It is never stored or logged. The transcript goes back to the visitor for review, and the reviewed text is sent through `POST /api/v1/chat` like any typed message. A speech provider is accepted only if it keeps no audio after transcription (Appendix A.5, D6), so the provider’s retention terms are part of the choice of provider.
+The audio is processed by local models on the application server and deleted after transcription. It is never sent to an external speech API, stored or logged. The transcript goes back to the visitor for review, and the reviewed text is sent through `POST /api/v1/chat` like any typed message (Appendix A.5, D6).
 
-`locale` in `transcribe` is a hint. Visitors may mix Egyptian Arabic and English in one question, so the endpoint also accepts `auto`. The transcript always goes back to the visitor for review, so a wrong transcription can be corrected before the question is sent. How well the chosen provider handles mixed language is tested when the provider is chosen.
+`locale` in `transcribe` is a hint. Visitors may mix Egyptian Arabic and English in one question, so the endpoint also accepts `auto`. The transcript always goes back to the visitor for review, so a wrong transcription can be corrected before the question is sent. Whisper runs locally with a multilingual model. Optional Arabic playback uses Meta MMS-TTS's general Arabic model; it is not specifically Egyptian dialect. English playback uses local Piper.
+
+### Implementation
+
+The application uses faster-whisper 1.2.1 for local multilingual recognition, `facebook/mms-tts-ara` through Transformers 4.57.3 and PyTorch 2.15.0 for Arabic speech, and Piper 1.8.0 for English synthesis. The Arabic MMS-TTS model is CC-BY-NC 4.0 and is restricted to non-commercial use. The backend converts the in-memory PCM samples directly for recognition and synthesizes audio in memory. Model weights are downloaded once into `SPEECH_MODELS_DIR` (the Docker deployment mounts this to a persistent volume); no API keys or metered speech service are required. The backend runs the models on CPU by default. The browser converts each recording to mono 16 kHz PCM WAV, and the backend accepts one recording of up to 30 seconds and 10 MB. First use needs internet access to download the models; afterward the cached models can run locally.
 
 ## Diagrams (Section 11)
 
@@ -93,11 +97,11 @@ The audio is processed and deleted. It is never stored or logged. The transcript
 
 *Sequence diagram — voice question (UC-12)*
 
-The browser sends the audio to the API, which passes it to the speech provider and deletes it after transcription. The visitor reviews the transcript before it is sent. From then on the request follows the typed-text path, including the specialists the Concierge selects. If speech recognition fails, the visitor can type the question instead.
+The browser sends the audio to the API, which transcribes it with a local model and discards the in-memory audio after transcription. The visitor reviews the transcript before it is sent. From then on the request follows the typed-text path, including the specialists the Concierge selects. If speech recognition fails, the visitor can type the question instead.
 
 ## QA refinements (Section 9)
 
 | ID    | Gap found in the draft               | Refinement                                                                                                                                                | Requirement |
 |:------|:-------------------------------------|:----------------------------------------------------------------------------------------------------------------------------------------------------------|:------------|
-| QA-20 | The audio retention rule was unclear | Raw audio is deleted after transcription and never logged; a speech provider is accepted only if it keeps no audio after transcription (Appendix A.5, D6) | REQ26       |
+| QA-20 | The audio retention rule was unclear | Raw audio is processed by local models, never sent to a speech API, deleted after transcription and never logged (Appendix A.5, D6) | REQ26       |
 | QA-21 | Voice input might skip the Guard     | The reviewed transcript follows exactly the same path as a typed message                                                                                  | REQ18       |

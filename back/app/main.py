@@ -46,6 +46,7 @@ def create_app() -> FastAPI:
             ChatTraceEvent(
                 request_id=str(request_id) if request_id else "unavailable",
                 trace_id=str(trace_id),
+                input_kind=body.get("input_kind") if isinstance(body.get("input_kind"), str) else "text",
                 message_length=len(message) if isinstance(message, str) else 0,
                 plan=(),
                 guard_decision=None,

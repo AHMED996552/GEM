@@ -9,9 +9,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable, Literal, Sequence
 
+from app.composition import Claim
 from app.contracts.map_explorer import MapPosition
 from app.contracts.retrieval import Environment, EvidenceItem
 from app.retrieval import RetrievalEngine
+from app.guard import Guard
 
 
 @dataclass(frozen=True)
@@ -73,7 +75,18 @@ class TourPlanningRequest:
             "locale": self.locale,
             "deadline_ms": self.deadline_ms,
             "specialist": "tour_planner",
-            "data": {"time_minutes": self.time_minutes, "interest": list(self.interests)},
+            "data": {
+                "time_minutes": self.time_minutes,
+                "interest": list(self.interests),
+                "conversation": [
+                    {
+                        "role": message.role,
+                        "content": message.content,
+                        **({"specialist": message.specialist} if message.specialist else {}),
+                    }
+                    for message in self.conversation
+                ],
+            },
         }
 
 
@@ -94,6 +107,12 @@ class PlannedStop:
     reason: str | None = None
     evidence: tuple[EvidenceItem, ...] = ()
     map_position: MapPosition | None = None
+    provenance_approved: bool = True
+
+    @property
+    def location_status(self) -> Literal["approved", "unavailable"] | None:
+        """Flat view of the position, for callers written against the old field."""
+        return self.map_position.status if self.map_position else None
 
 
 @dataclass(frozen=True)
@@ -126,20 +145,49 @@ class TourPlanningResponse:
 
     def to_contract(self) -> dict[str, object]:
         """Serialize the Section 10.2 specialist response shape."""
+        supported_stops = tuple(
+            stop
+            for stop in (self.tour.stops if self.tour else ())
+            if stop.reason is not None and stop.evidence and stop.provenance_approved
+        )
+        supported_stop_orders = {stop.order for stop in supported_stops}
         source_ids = tuple(
             dict.fromkeys(
                 evidence.source_id
-                for stop in (self.tour.stops if self.tour else ())
+                for stop in supported_stops
                 for evidence in stop.evidence
             )
         )
-        return {
-            "contract_version": self.contract_version,
-            "request_id": self.request_id,
-            "trace_id": self.trace_id,
-            "specialist": self.specialist,
-            "status": self.status,
-            "data": None if self.tour is None else {
+        approval_labels = {
+            "public_approved": "Public Approved",
+            "demo_approved": "Demo Approved",
+        }
+        approval_statuses = tuple(
+            dict.fromkeys(
+                approval_labels[evidence.approval_status]
+                for stop in supported_stops
+                for evidence in stop.evidence
+                if evidence.approval_status in approval_labels
+            )
+        )
+        seen_sources: set[tuple[str, str]] = set()
+        citations = []
+        for stop in supported_stops:
+            for evidence in stop.evidence:
+                source_key = (evidence.source_id, evidence.source_url)
+                if source_key in seen_sources:
+                    continue
+                seen_sources.add(source_key)
+                citations.append(
+                    {
+                        "citation_id": f"c{len(citations) + 1}",
+                        "title": evidence.source_title,
+                        "source_url": evidence.source_url,
+                        "locale": evidence.source_locale,
+                    }
+                )
+        if self.status == "ok" and self.tour is not None:
+            data: dict[str, object] = {
                 "tour_id": self.tour.tour_id,
                 "name": self.tour.name,
                 "stops": [
@@ -147,17 +195,33 @@ class TourPlanningResponse:
                         "order": stop.order,
                         "place_id": stop.place_id,
                         "name": stop.name,
-                        "reason": stop.reason,
+                        "reason": stop.reason if stop.order in supported_stop_orders else None,
                         "evidence": [
                             {"content_id": item.content_id, "chunk_id": item.chunk_id, "locale": item.locale}
                             for item in stop.evidence
-                        ],
+                        ] if stop.order in supported_stop_orders else [],
                     }
                     for stop in self.tour.stops
                 ],
+            }
+        elif self.status == "clarify":
+            data = {"missing_fields": list(self.clarify_fields)}
+        else:
+            data = {"available_durations": list(self.available_durations)}
+
+        return {
+            "contract_version": self.contract_version,
+            "request_id": self.request_id,
+            "trace_id": self.trace_id,
+            "specialist": self.specialist,
+            "status": self.status,
+            "message": self.message,
+            "data": data,
+            "citations": citations,
+            "provenance": {
+                "source_ids": list(source_ids),
+                "approval_status": list(approval_statuses) or None,
             },
-            "citations": [],
-            "provenance": {"source_ids": list(source_ids), "approval_status": "approved" if source_ids else None},
             "error": None,
         }
 
@@ -245,8 +309,9 @@ class TourPlanner:
         content lookup enriches each ``PlannedStop`` without changing its order.
         """
         tours = tuple(tours)
+        time_minutes = request.time_minutes
         missing: list[Literal["time", "interest"]] = []
-        if request.time_minutes is None:
+        if time_minutes is None:
             missing.append("time")
         if not request.interests:
             missing.append("interest")
@@ -262,13 +327,14 @@ class TourPlanner:
                 clarify_fields=tuple(missing),
             )
 
-        if request.time_minutes < 0:
+        assert time_minutes is not None  # A missing value returned the clarification above.
+        if time_minutes < 0:
             raise ValueError("time_minutes must not be negative")
 
         selected = cls.select_for_request(tours, request)
         if selected is None:
             durations = tuple(sorted({tour.duration_minutes for tour in tours}))
-            if not any(tour.duration_minutes <= request.time_minutes for tour in tours):
+            if not any(tour.duration_minutes <= time_minutes for tour in tours):
                 message = "No authored tour fits the available time."
             else:
                 message = "No authored tour matches the requested interests within the available time."
@@ -308,11 +374,17 @@ class TourPlanner:
         change. A missing evidence match deliberately leaves that stop without
         a reason, allowing the API boundary to qualify the response instead of
         inventing an explanation.
+
+        Each stop's reason/evidence pair is validated through
+        ``Guard.check_provenance``. Stops whose claims fail provenance are
+        qualified: their reason and evidence are cleared so the API boundary
+        can report them as unsupported.
         """
         if response.status != "ok" or response.tour is None:
             return response
 
         enriched_stops: list[PlannedStop] = []
+        all_evidence: list[EvidenceItem] = []
         for stop in response.tour.stops:
             retrieved = await retrieval.retrieve_for_place(
                 stop.place_id,
@@ -320,19 +392,57 @@ class TourPlanner:
                 environment=environment,
                 top_k=2,
             )
-            evidence: tuple[EvidenceItem, ...] = retrieved.evidence
+            evidence = retrieved.evidence
+            all_evidence.extend(evidence)
             enriched_stops.append(
                 PlannedStop(
                     order=stop.order,
                     place_id=stop.place_id,
                     name=stop.name,
-                    reason=evidence[0].excerpt if evidence else None,
+                    reason=evidence[0].excerpt if evidence and evidence[0].excerpt else None,
                     evidence=evidence,
                     map_position=_map_position(
                         (location_statuses or {}).get(stop.place_id)
                     ),
                 )
             )
+
+        # Guard provenance validation for assembled stop claims.
+        claims_list: list[Claim] = []
+        for stop in enriched_stops:
+            reason = stop.reason
+            if reason is None:
+                continue
+            claims_list.append(
+                Claim(
+                    claim_id=f"tour-stop-{stop.order}",
+                    text=reason,
+                    evidence_ids=tuple(item.chunk_id for item in stop.evidence),
+                )
+            )
+        claims = tuple(claims_list)
+        provenance = Guard.check_provenance(claims, tuple(all_evidence))
+        allowed_claim_ids = set(provenance.allowed_claim_ids)
+
+        final_stops: list[PlannedStop] = []
+        for stop in enriched_stops:
+            if stop.reason is not None and f"tour-stop-{stop.order}" in allowed_claim_ids:
+                final_stops.append(stop)
+            elif stop.reason is not None:
+                # Claim failed provenance: qualify by clearing reason/evidence.
+                final_stops.append(
+                    PlannedStop(
+                        order=stop.order,
+                        place_id=stop.place_id,
+                        name=stop.name,
+                        reason=None,
+                        evidence=(),
+                        map_position=stop.map_position,
+                        provenance_approved=False,
+                    )
+                )
+            else:
+                final_stops.append(stop)
 
         return TourPlanningResponse(
             contract_version=response.contract_version,
@@ -344,7 +454,7 @@ class TourPlanner:
             tour=TourPlan(
                 tour_id=response.tour.tour_id,
                 name=response.tour.name,
-                stops=tuple(enriched_stops),
+                stops=tuple(final_stops),
             ),
             clarify_fields=response.clarify_fields,
             available_durations=response.available_durations,

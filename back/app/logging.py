@@ -26,6 +26,7 @@ class ChatTraceEvent:
 
     request_id: str
     trace_id: str
+    input_kind: str
     message_length: int
     plan: tuple[dict[str, str], ...]
     guard_decision: str | None
@@ -44,9 +45,28 @@ class ProviderFailureEvent:
     error_code: Literal["timeout", "provider_error"]
 
 
+@dataclass(frozen=True)
+class VoiceTraceEvent:
+    """The permitted log record for a voice request; never carries raw audio or transcripts."""
+
+    request_id: str
+    operation: str
+    locale: str
+    status_code: int
+    duration_ms: int
+    error_code: str | None = None
+    audio_bytes: int | None = None
+    response_bytes: int | None = None
+
+
 def write_chat_trace(event: ChatTraceEvent) -> None:
     """Emit exactly the whitelisted structured fields as one log event."""
     logger.info("chat_trace %s", json.dumps(asdict(event), separators=(",", ":"), sort_keys=True))
+
+
+def write_voice_trace(event: VoiceTraceEvent) -> None:
+    """Emit exactly the whitelisted structured fields as one log event."""
+    logger.info("voice_trace %s", json.dumps(asdict(event), separators=(",", ":"), sort_keys=True))
 
 
 def write_provider_failure(event: ProviderFailureEvent) -> None:

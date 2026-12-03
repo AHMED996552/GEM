@@ -1,93 +1,83 @@
 # UC-08 Tour Planner Handoff
 
-## Scope
+Status snapshot: 3 December 2026. No PostgreSQL access is available for this work, so database runtime checks are explicitly deferred and are not treated as a blocker for offline UC-08 work.
 
-This report covers **UC-08 — Get a self-guided tour suggestion** only. It records the state visible on 2 December 2026 and distinguishes working code from remaining integration work.
+## Requirement status
 
-## Requirement-by-requirement status
-
-| UC-08 requirement / behavior | Status | What is present | What is missing |
+| Requirement / behavior | Status | Implemented | Remaining |
 |:--|:--|:--|:--|
-| REQ8: Concierge routes a tour request only to Tour Planner | Partial | `Concierge` detects English messages containing `tour`, extracts explicit time/interests from visitor turns, and calls `TourPlanner`; Planner does not call another specialist. Chat forwards supplied conversation context and real request/trace IDs. | The API does not load account-owned saved turns because it has no authenticated account identity. The client must supply prior context; extraction remains English-only and narrow. |
-| REQ12: select authored tour by time and interest | Done | Filters to tours fitting time and sharing an interest. Concierge loads authored tours through a repository in PostgreSQL mode. | The production query needs verification against a live schema/seed. |
-| REQ12: deterministic tie-breaking | Done | Highest interest-match count, then longest fitting duration, then lexicographically lowest `tour_id`. | Nothing at the pure-selection layer. |
-| REQ12/REQ19: no invented/reordered stops | Done | Planner copies only selected authored stops, preserving order; the PostgreSQL repository orders by `tour_stops.stop_order`. | Live database verification remains. |
-| REQ12: missing time or interest | Partial | Planner contract returns `clarify`; chat response asks for both items. Follow-up replies can provide an explicit time or a bare interest matching the authored tour vocabulary. | Context is not loaded from saved account conversations by the server; supported interest parsing is English-only. |
-| REQ12: no tour fits available time | Done at Planner unit level / partial API | Planner returns `not_found` and distinct authored durations; chat serializes them. | No database source; mismatching interests are not separately documented/tested at chat API level. |
-| REQ12/REQ19: approved grounded reason and evidence per stop | Partial | Planner retrieves approved content explicitly by authored `place_id`, adds reason/evidence, and chat exposes evidence/citations. | Live PostgreSQL behavior needs integration testing; formal Planner response JSON is still incomplete. |
-| REQ4/REQ12: unavailable location note | Partial | Repository exposes approved/unavailable location status; chat adds a per-stop `location_note` and visitor message when unavailable. | Live PostgreSQL behavior needs integration testing; a location coordinate/detail is deliberately not exposed here. |
-| REQ18: pass generated answer through Guard | Partial | Tour text passes output safety and each stop reason/evidence pair passes `Guard.check_provenance`; unsupported reasons/evidence are removed and qualified. | Decision mapping still occurs at the chat boundary rather than a dedicated Guard response object. |
-| REQ19: factual claims directly supported by approved source | Not started for tours | None. | No grounded claims/citations/provenance validation for tour text. |
-| Section 10.2 Planner JSON contract | Partial | Request/response serializers emit version, IDs, locale, deadline, specialist, `data`, per-stop evidence, citations, provenance and error fields. | The service boundary does not yet expose the Planner contract independently, and approval-status wording needs live-data confirmation. |
-| Section 10.4 `GET /api/v1/tours` | Done (adapter/live-schema verification pending) | `GET /api/v1/tours?locale=en|ar` returns authored tours, durations, interests and ordered stops; PostgreSQL repository reads the authored schema. | Validate against a seeded live PostgreSQL database. |
-| Section 10.5 chat `tour` extension | Partial | `POST /api/v1/chat` emits `tour_id`, name and ordered stops. | Stops lack evidence/citations and real reasons; UI does not render tour stops. |
+| REQ8: route tour requests only to Tour Planner | Partial | Concierge routes recognized tour requests to `TourPlanner`; the Planner has no specialist calls. Chat supplies prior conversation context, request/trace IDs, and locale. | Intent and criterion extraction are still narrow and primarily English-oriented. Database persistence remains unverified without PostgreSQL access. |
+| REQ12: choose an authored tour by time and interest | Implemented in code | Repository loads authored tours; Planner requires both criteria and selects a fitting, interest-matching tour. | PostgreSQL query/runtime behavior is deferred; the SQL can still be checked statically against the canonical schema. |
+| REQ12: deterministic selection | Implemented | Highest interest-match count, then longest fitting duration, then lowest `tour_id`. | None identified in the pure selection rule. |
+| REQ12/REQ19: preserve authored stops | Implemented in code | Planner returns only authored stops in their order; PostgreSQL query orders by `stop_order`. | PostgreSQL runtime verification is deferred. |
+| REQ12: missing time or interest | Implemented in Planner/chat code | Planner response identifies missing fields; chat asks for only the missing criterion and can use prior turns. Follow-up detection uses the latest agent prompt, and a combined reply can match authored interests alongside a time value. | Multi-turn persistence is unverified without PostgreSQL; initial intent and Arabic criterion parsing remain limited. |
+| REQ12: no tour fits | Implemented in Planner/chat code | Planner returns `not_found` with available durations and distinguishes time mismatch from interest mismatch. Chat displays the durations when present. | API-level behavior has not been verified against a live authored catalogue. |
+| REQ12/REQ19: grounded stop reason and evidence | Implemented in code | Retrieval is bound to each authored `place_id`; Guard provenance checks each reason/evidence pair; missing or rejected evidence removes the reason, and chat qualifies the response with an unavailable-description note. Partial itineraries retain citations for supported stops. | Database-backed retrieval is unverified without PostgreSQL. |
+| REQ4: unavailable location | Implemented in code | Repository returns approved/unavailable status; chat includes a per-stop location note when unavailable. | Database-backed status lookup is unverified without PostgreSQL. Coordinates are not included in this response. |
+| REQ18: output safety and provenance | Partial | Chat checks tour answer text with output safety; Planner validates stop claims through `Guard.check_provenance`. | The response-level Guard decision is assembled in the chat serializer rather than returned by a dedicated Guard response object. |
+| REQ19: citations for supported claims | Partial | Chat and Planner contract return citations for supported stop evidence, including partial itineraries; citation locale records the source locale. | Overall tour sentence is generic; end-to-end behavior is unverified without PostgreSQL. |
+| Section 10.2 Planner contract | Implemented as an internal contract | Request serializer includes IDs, locale, deadline, criteria, and conversation messages. Response serializer includes status-specific data, message, citations, provenance, and error. `clarify` includes `missing_fields`; `not_found` includes available durations. | This is intentionally in-process; Section 10.5 remains the public chat contract. Runtime database behavior is unverified. |
+| Section 10.4 `GET /api/v1/tours` | Implemented in code | Endpoint serializes authored tours, durations, interests, and ordered stops. | PostgreSQL query and approval visibility are unverified without a database; review the query statically against the canonical schema. |
+| Section 10.5 chat tour extension | Implemented in code | Chat response includes tour ID, name, stops, evidence references, citations, and reason/location availability notes; frontend renders stop details and sends recent conversation turns. No-fit durations are included in the answer text. | UI could present available durations as structured content; that is optional polish. |
+| REQ27: content visibility | Implemented in query; runtime unverified | Public reads require `public_approved`; demo reads allow `public_approved` or `demo_approved`; translation must be reviewed. | Runtime checks in both environments are deferred without PostgreSQL access. |
 
-## Files added or changed for UC-08
+## Files added or changed
 
-| Folder | File | Status | UC-08 work in it |
-|:--|:--|:--|:--|
-| `back/app/specialists/` | `tour_planner.py` | Completed unit layer | Added authored-tour/stop models, Concierge context model, Planner request/response models, deterministic selection, clarification, no-fit durations, and ordered tour payload. |
-| `back/tests/` | `test_tour_planner.py` | Completed unit coverage | Tests selection ranking, no-fit/mismatch exclusion, stop order, negative time, supplied context, clarification, durations, and Planner contract payload. |
-| `back/notebooks/` | `tour_planner_testing.ipynb` | Completed test aid | Manual notebook examples for successful planning, ranking, clarification, no-fit and Concierge context. |
-| `back/app/` | `concierge.py` | Partial integration | Adds detection and routing for tour queries; injects the current tour list into Planner. It does not forward real chat history, request IDs or trace IDs. |
-| `back/app/` | `tour_repository.py` | Completed repository boundary | Added in-memory test adapter and PostgreSQL reader for `tours`, translations, interests and ordered stops. |
-| `back/app/contracts/` | `chat.py` | Partial conversation context | Added optional, bounded prior conversation messages for visitor, Concierge, and specialist roles. |
-| `back/app/` | `retrieval.py`, `contracts/retrieval.py` | Completed place-bound retrieval boundary | Added `retrieve_for_place()` and optional evidence `place_id`, including a direct `approved_content.ref_place_id` PostgreSQL query. |
-| `back/app/api/` | `chat.py` | Partial integration | Serializes per-stop reason/evidence, unavailable-description/location notes, citations, and applies output safety to tour text. |
-| `back/app/api/` | `tours.py` | Completed endpoint | Added `GET /api/v1/tours` and repository dependency; retained a health endpoint at `/api/v1/tours/health`. |
-| `back/tests/` | `test_tour_repository.py` | Completed repository/API coverage | Tests endpoint serialization, locale validation and ordered PostgreSQL-row conversion. |
-| `back/tests/` | `test_tour_stop_enrichment.py` | Completed response coverage | Tests per-stop missing-description and unavailable-location notes. |
-| `front/src/features/chat/` | `index.ts` | Partial | Sends the last 20 visitor/Concierge turns as `conversation_context`; renders stop reasons, unavailable-description/location notes, and evidence IDs/locales. Citation source links remain in the shared Sources list. |
-| `docs/use-cases/` | `UC-08-get-a-self-guided-tour-suggestion.md` | Source specification | Contains the user-added note that Planner should receive previous chat/agent context. It is not an implementation change. |
+| Folder | File(s) | Current contribution |
+|:--|:--|:--|
+| `back/app/specialists/` | `tour_planner.py` | Authored tour models, conversation context, request/response contract serializers, deterministic selection, clarification/no-fit states, stop evidence enrichment and Guard provenance validation. |
+| `back/app/` | `concierge.py`, `tour_repository.py`, `conversation_repository.py`, `retrieval.py`, `seed_tours.py` | Tour routing and criteria extraction; PostgreSQL/in-memory tour and conversation repositories; place-bound approved-content retrieval; tour seed data. |
+| `back/app/contracts/` | `chat.py`, `retrieval.py` | Bounded conversation context in chat requests and place-bound evidence metadata. |
+| `back/app/api/` | `chat.py`, `tours.py` | Chat tour response, safety/provenance display handling, and authored tour listing endpoint. |
+| `back/migrations/versions/` | `001_create_tour_schema.py` | Minimal disposable PostgreSQL test schema for tour repository integration tests only; explicitly not the canonical GEM schema or a production migration. |
+| `back/tests/` | `test_tour_planner.py`, `test_tour_repository.py`, `test_tour_stop_enrichment.py`, `test_tour_repository_postgres.py`, `test_chat_history_api.py` | Planner, repository/API, enrichment, PostgreSQL-query, and chat-history coverage. These tests were not run for this handoff update. |
+| `back/notebooks/` | `tour_planner_testing.ipynb` | Manual Planner examples. |
+| `front/src/features/chat/` | `index.ts` and related styles | Sends recent visitor/Concierge context and renders tour stop reasons, evidence references, and availability notes. |
+| `docs/use-cases/` | `UC-08-get-a-self-guided-tour-suggestion.md` | UC-08 behavior and interface contract, including the note that Planner context comes from prior chat/agent messages. |
 
 ## Folder handoff
 
 ### `back/app/specialists/`
 
-- Completed: deterministic, side-effect-free Planner in `tour_planner.py`.
-- Completed: approved stop evidence is retrieved by place ID and preserves authored order.
-- Do next: add a distinct Guard provenance decision for the assembled tour claims and verify database integration.
+- Completed in code: deterministic authored-tour selection and clarification/no-fit outcomes.
+- Completed in code: stop evidence lookup by authored place ID and provenance checking.
+- Remaining: review the final internal contract shape against Section 10.2; the visitor-facing HTTP response is defined separately in Section 10.5.
 
 ### `back/app/`
 
-- Completed: Concierge invokes Planner without specialist-to-specialist calls and loads authored tours from the repository when configured.
-- Do next: load conversation messages by `conversation_id`; extract current and prior criteria; provide real request/trace IDs and deadline; pass assembled evidence through the Guard provenance decision.
+- Completed in code: Concierge routing, authored-tour repository, prior conversation retrieval, and place-bound content retrieval.
+- Remaining: statically compare repository SQL with the canonical schema; PostgreSQL persistence/runtime checks are deferred. Broaden criterion extraction as needed.
 
 ### `back/app/api/`
 
-- Completed: chat has a partial tour serializer; the tours API exposes authored tours.
-- Do next: replace manual tour decision mapping with a complete Guard provenance decision; serialize the documented Planner response shape exactly.
+- Completed in code: tour list endpoint and chat tour serialization with citations/notes.
+- Remaining: align chat and standalone Planner contracts where required. PostgreSQL end-to-end behavior is deferred due to unavailable database access.
 
-### `back/tests/`
+### `back/migrations/`
 
-- Completed: Planner and repository/API tests.
-- Do next: add Tour Planner-to-Guard provenance integration tests, PostgreSQL integration tests, and contract-JSON tests.
+- Added: `001_create_tour_schema.py` and `seed_tours.py` for a minimal, disposable integration-test database. Both are explicitly documented as test-only.
+- They do not match `docs/database/data_base.sql` by design and must not be used to initialize or seed a canonical/production database.
+- The repository's initial canonical Alembic migration remains a separate, unimplemented database task documented in `docs/database/README.md`.
 
-### `back/notebooks/`
+### `back/tests/` and `back/notebooks/`
 
-- Completed: interactive Planner testing notebook.
-- Do next: add a repository-backed example only after approved-content/tours persistence exists.
+- Present: Planner/repository/API/enrichment/chat-history tests and a manual notebook.
+- Remaining: offline tests can run with in-memory or mocked repositories if requested. Live PostgreSQL integration requires database access and is deferred.
 
 ### `front/`
 
-- Partial for UC-08: sends locally held visitor/Concierge context with each chat request and renders per-stop reasons, availability notes and evidence references. Available-duration presentation can still be improved.
+- Partial: sends recent conversation context and renders per-stop content/evidence/status notes.
+- Remaining: display no-fit available durations in a structured UI if product design requires it.
 
-### `docs/handoff/`
+## Verification status
 
-- This file is the UC-08 implementation handoff. `UC-05-implementation-status.md` is a separate report and does not represent UC-08 completion.
+- No tests were run while preparing this snapshot.
+- PostgreSQL migration, query behavior, approval visibility, place evidence, and conversation persistence have not been exercised against a live database because PostgreSQL access is unavailable.
+- Offline work can continue: contract/code review, mocked repository behavior, static schema comparison, and frontend review do not require PostgreSQL.
+- Earlier handoff text reported a test count; that result is not carried forward as current verification because the workspace has changed since then.
 
-## Verification completed
+## Recommended next steps
 
-```sh
-DEBUG=false uv run --project back --extra dev pytest back/tests/test_tour_repository.py back/tests/test_tour_planner.py back/tests/test_concierge_history.py
-```
-
-Result: **55 passed, 1 unrelated pre-existing provider test deselected**. The notebook JSON also validates with `python -m json.tool`.
-
-## Recommended continuation order
-
-1. Validate the PostgreSQL tour query against a seeded live database.
-2. Add Guard provenance validation for assembled stop claims/evidence.
-3. Make Planner output match Section 10.2 exactly, including citations/provenance/error.
-4. Forward conversation context and real IDs from Concierge.
-5. Route final tour text through Guard, then complete chat/UI rendering and end-to-end tests.
+1. Offline Planner-to-Concierge-to-chat flow review is complete; changed Python files passed syntax compilation, but tests were not run for this handoff update.
+2. Verify PostgreSQL integration against the disposable schema when database access becomes available.
+3. Keep canonical database migration work separate from UC-08's test-only schema.

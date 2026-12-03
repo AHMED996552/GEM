@@ -93,7 +93,7 @@ REQ27, REQ28 and REQ29 apply across every use case (Section 4.2).
 
 ### Tour Planner request and response (Section 10.2)
 
-Tour Planner request and response. The Planner writes the reasons from approved content, so each stop carries its own evidence:
+This is the internal, in-process contract between Concierge and Tour Planner; it is not a separate HTTP endpoint. The visitor-facing chat response is defined separately in Section 10.5. The Planner writes the reasons from approved content, so each stop carries its own evidence:
 
     {
       "contract_version": "1.0",
@@ -102,7 +102,15 @@ Tour Planner request and response. The Planner writes the reasons from approved 
       "locale": "en",
       "deadline_ms": 5000,
       "specialist": "tour_planner",
-      "data": { "time_minutes": 60, "interest": "..." }
+      "data": {
+        "time_minutes": 60,
+        "interest": ["history"],
+        "conversation": [
+          { "role": "visitor", "content": "I am interested in history." },
+          { "role": "concierge", "content": "How much time do you have for your tour?" },
+          { "role": "visitor", "content": "I have 60 minutes." }
+        ]
+      }
     }
 
     {
@@ -111,6 +119,7 @@ Tour Planner request and response. The Planner writes the reasons from approved 
       "trace_id": "9a7e41c2-0d3b-4f6a-8e15-2b6c7d8e9f01",
       "specialist": "tour_planner",
       "status": "ok",
+      "message": "Here is the Egyptian Highlights tour.",
       "data": {
         "tour_id": "t-001",
         "name": "...",
@@ -125,12 +134,51 @@ Tour Planner request and response. The Planner writes the reasons from approved 
           { "order": 2, "place_id": "p-002", "name": "...", "reason": null, "evidence": [] }
         ]
       },
-      "citations": [],
-      "provenance": { "source_ids": ["s-010"], "approval_status": "Demo Approved" },
+      "citations": [
+        {
+          "citation_id": "c1",
+          "title": "Approved GEM source",
+          "source_url": "https://example.org/source",
+          "locale": "en"
+        }
+      ],
+      "provenance": { "source_ids": ["s-010"], "approval_status": ["Demo Approved"] },
       "error": null
     }
 
-The Planner reads the authored tours from the database. When no tour fits, `status` is `not_found`. A stop with no approved content has `reason: null` and an empty `evidence` list, and the Concierge says that no approved description is available for it.
+When required request criteria are missing, the Planner returns `status: "clarify"` and identifies only the missing fields. For example:
+
+    {
+      "contract_version": "1.0",
+      "request_id": "3f1c9a2e-5b7d-4e8a-9c21-7d4e5f6a8b90",
+      "trace_id": "9a7e41c2-0d3b-4f6a-8e15-2b6c7d8e9f01",
+      "specialist": "tour_planner",
+      "status": "clarify",
+      "message": "Please tell me how much time you have.",
+      "data": { "missing_fields": ["time"] },
+      "citations": [],
+      "provenance": { "source_ids": [], "approval_status": null },
+      "error": null
+    }
+
+When no authored tour fits, the Planner returns `status: "not_found"` and the distinct authored durations it can offer:
+
+    {
+      "contract_version": "1.0",
+      "request_id": "3f1c9a2e-5b7d-4e8a-9c21-7d4e5f6a8b90",
+      "trace_id": "9a7e41c2-0d3b-4f6a-8e15-2b6c7d8e9f01",
+      "specialist": "tour_planner",
+      "status": "not_found",
+      "message": "No authored tour fits the available time.",
+      "data": { "available_durations": [30, 45, 60] },
+      "citations": [],
+      "provenance": { "source_ids": [], "approval_status": null },
+      "error": null
+    }
+
+The Planner reads the authored tours from the repository. A stop with no approved content has `reason: null` and an empty `evidence` list, and the Concierge says that no approved description is available for it.
+
+`provenance.approval_status` is `null` when no evidence source is cited. Otherwise, it is a list of the distinct evidence approval labels (`"Public Approved"` and/or `"Demo Approved"`) in first-seen order.
 
 ### Content endpoint (Section 10.4)
 

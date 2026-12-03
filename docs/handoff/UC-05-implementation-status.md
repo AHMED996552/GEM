@@ -24,8 +24,9 @@ This report records the current implementation status of **UC-05 — Ask the Con
 | Arabic answer from English-only approved content | Partial | The app keeps narrow deterministic starter translations and can request an Arabic translation of approved English excerpts from the configured LLM when `LLM_TRANSLATION_ENABLED=true`. Translations retain the English citation, machine-translation label, provenance check and output-safety check. |
 | Original-language Arabic answer | Done for starter corpus | Returns `translation_status: original`. |
 | Provider outage fallback | Partial | Static approved history fallback and retry action exist behind an injectable availability seam; no real provider is connected. |
+| Conversation context (REQ7) | Partial | The API accepts up to 20 client-supplied prior turns. Concierge uses context for Tour Planner follow-ups, history pronoun follow-ups, and clear Map Explorer location references to an explicit place in a prior visitor turn. PostgreSQL mode stores ephemeral turns in `sessions` for 24 hours; seed mode uses memory. The browser restores up to 20 turns from `sessionStorage` for 24 hours within the same tab. Character Guide and other intents do not resolve contextual references. |
 | Structured logging and traces | Partial | Sanitized application log event includes a server-generated `trace_id` distinct from `request_id`; retention, secure sink and monitoring operations are not implemented. |
-| Keyboard-only chat UI | Implemented, unverified | Semantic controls and visible focus styling are implemented; browser/a11y tests could not run because Node/npm is unavailable. |
+| Keyboard-only chat UI | Implemented, verified | Semantic controls, visible `:focus-visible` styling, keyboard navigation through the form/citations/retry, and focus restoration after a response pass frontend tests and a real Chromium run. Axe found no WCAG 2.0/2.1 A/AA violations in the chat component audit. |
 
 ## Concierge Routing — Appendix A.4
 
@@ -47,6 +48,7 @@ This report records the current implementation status of **UC-05 — Ask the Con
 | `back/app/composition.py` | Builds evidence-only history claims and citations, including Guard-checked LLM translation of approved English excerpts into Arabic. |
 | `back/app/idempotency.py` | In-memory test adapter and PostgreSQL idempotency adapter. |
 | `back/app/rate_limit.py` | PostgreSQL-backed shared sliding-window limiter plus an in-memory test adapter. |
+| `back/app/conversation_repository.py` | In-memory and PostgreSQL repositories for ephemeral conversation turns. |
 | `back/app/seed_content.py` | Temporary bilingual approved Khufu starter corpus. |
 | `back/app/translation.py` | Temporary narrow English/Arabic translation mapping. |
 | `back/app/contracts/chat.py` | Public chat request and error DTOs. |
@@ -57,8 +59,8 @@ This report records the current implementation status of **UC-05 — Ask the Con
 
 | File | Change |
 |:--|:--|
-| `back/app/api/chat.py` | Chat validation, PostgreSQL-backed limits, Guard, routing, history/location/compound/tour responses, fallback, distinct server-generated trace IDs in responses/logs and PostgreSQL idempotency dependency. Tour responses now expose approved reasons and citations. |
-| `back/app/concierge.py` | Routing for Era Historian, Map Explorer, compound questions, Character Guide and Tour Planner, including approved evidence lookup for selected tour stops. |
+| `back/app/api/chat.py` | Chat validation, PostgreSQL-backed limits, Guard, routing, history/location/compound/tour responses, fallback, distinct server-generated trace IDs, PostgreSQL idempotency, and conversation context input/storage. Tour responses now expose approved reasons and citations. |
+| `back/app/concierge.py` | Routing for Era Historian, Map Explorer, compound questions, Character Guide and Tour Planner; merges prior turns for tour/history/location follow-ups, records completed exchanges, retrieves stop reasons by authored place ID, and carries explicit location statuses even when no retrieval engine is configured. |
 | `back/app/guard.py` | Input safety, provenance and output safety checks. |
 | `back/app/retrieval.py` | In-memory seed and PostgreSQL approved-evidence retrieval adapters. PostgreSQL era filtering now accepts Concierge era slugs and UUIDs, and returns the era slug in retrieved evidence. |
 | `back/app/specialists/era_historian.py` | Era Historian evidence-retrieval boundary. |
@@ -79,7 +81,9 @@ This report records the current implementation status of **UC-05 — Ask the Con
 | `back/tests/test_chat_contract.py` | Request validation and public errors. |
 | `back/tests/test_idempotency.py` | In-memory idempotency rules. |
 | `back/tests/test_postgres_idempotency.py` | PostgreSQL adapter SQL contract through mocks. |
+| `back/tests/test_postgres_rate_limit.py` | PostgreSQL sliding-window SQL contract: hashed visitor isolation, transaction lock, 20-request threshold and retry delay. |
 | `back/tests/test_postgres_retrieval.py` | PostgreSQL retrieval query mapping and locale fallback through a fake async session. |
+| `back/tests/test_tour_repository_postgres.py` | Opt-in live PostgreSQL tour repository and endpoint integration tests; set `GEM_TEST_DATABASE_URL` to a disposable test database. |
 | `back/tests/test_rate_limit.py` | Rate-limit behavior. |
 | `back/tests/test_guard_input.py` | Injection and redirect behavior. |
 | `back/tests/test_guard_output.py` | Unsafe candidate answer blocking. |
@@ -87,9 +91,9 @@ This report records the current implementation status of **UC-05 — Ask the Con
 | `back/tests/test_concierge_history.py` | Current Concierge routes. |
 | `back/tests/test_provenance_composition.py` | Claim/evidence/citation provenance. |
 | `back/tests/test_map_explorer.py` | Place lookup, ambiguity and no-guessing rules. |
-| `back/tests/test_character_guide.py` | In-era evidence and out-of-era handling for Khufu, Ahmose I, and Cleopatra VII. |
+| `back/tests/test_character_guide.py` | In-era evidence and out-of-era handling for all three characters, including CE/unmarked years, BCE exemptions, and Arabic date/modern markers. |
 | `back/tests/test_chat_guard_api.py` | Guard behavior at API boundary. |
-| `back/tests/test_chat_history_api.py` | History, location, compound, fallback and tour API responses. |
+| `back/tests/test_chat_history_api.py` | History, location, compound, fallback and tour API responses, including evidence-cited history follow-ups, visitor-only location context, place-bound tour evidence, unavailable-location notes, Tour Planner context follow-ups, and Character Guide date redirects. |
 | `back/tests/test_chat_logging.py` | Sensitive data exclusion from traces. |
 | `back/tests/test_llm_composition.py` | Evidence-bound provider composition and Arabic translation validation, provenance, labels and citations. |
 
@@ -101,6 +105,7 @@ This report records the current implementation status of **UC-05 — Ask the Con
 | `front/src/app/App.tsx` | Replaced skeleton with chat screen. |
 | `front/src/features/chat/index.ts` | Chat form, optional Character Guide selector, sending/retry states, citations, structured character/tour rendering, and Guard/degraded/translation display. |
 | `front/src/app/app.css` | Responsive chat styling and visible keyboard focus. |
+| `front/tests/chat/chat.test.tsx` | Keyboard navigation order, response focus restoration, keyboard access to citations/retry, and visible focus-style regression coverage. |
 
 ## Uncompleted Work
 
@@ -116,18 +121,16 @@ This report records the current implementation status of **UC-05 — Ask the Con
 | General translation provider | Provider-backed Arabic translation is opt-in through `LLM_TRANSLATION_ENABLED`, separate from general answer generation; broader language coverage and dedicated translation quality review are not implemented. |
 | General character era enforcement | Modern markers and explicit CE/unmarked four-digit years are detected; BCE years are exempted from the modern-year rule. This remains a starter taxonomy, not a comprehensive temporal classifier. |
 | Tour content source | The lookup is still the temporary in-memory approved-evidence adapter; authored tours are not yet stored or retrieved from PostgreSQL. |
+| Broader conversation context | Prior turns currently inform Tour Planner, history follow-ups, and explicit-place location follow-ups. Character Guide does not resolve contextual references, and location follow-ups work only when the prior visitor turn used a supported explicit place-question form. |
 | Logging operations | No 30-day retention, protected sink or monitoring backend is implemented. |
-| Conversation context | `conversation_id` is accepted but not implemented. |
 
 ### Frontend
 
 | Missing item | Current gap |
 |:--|:--|
-| Frontend build/test verification | Node/npm is unavailable in the execution environment. |
-| Automated accessibility checks | No frontend test runner or a11y tool is configured. |
 | Tour rendering | The chat UI renders the selected tour name, authored stop order, and approved stop reasons when supplied. |
 | Character rendering | The chat UI visibly renders the API-provided role-play label and era for Khufu, Ahmose I, and Cleopatra VII. |
-| Request persistence | Browser generates a new request ID per send; it now persists a browser session ID for the visitor-key rate limit, but does not retain chat history. |
+| Request persistence | Browser sends the latest 20 context turns and restores them from `sessionStorage` for up to 24 hours after a page reload in the same tab. The browser session ID remains in `localStorage`; conversation context is cleared when the tab session ends. |
 
 ## Verification
 
@@ -137,7 +140,11 @@ The backend was verified with:
 DEBUG=true uv run pytest
 ```
 
-Most recent full-suite run: **122 tests passed**. PostgreSQL retrieval adapter tests use a fake async session. Live PostgreSQL verification is pending the database owner; they should exercise both era-slug and era-UUID filters.
+Most recent full backend suite: **172 passed, 5 skipped**. The five tests in `tests/test_tour_repository_postgres.py` are opt-in and skip unless `GEM_TEST_DATABASE_URL` points to a disposable PostgreSQL test database. Run those tests explicitly with `GEM_TEST_DATABASE_URL=... DEBUG=true uv run pytest tests/test_tour_repository_postgres.py`. Live PostgreSQL verification remains pending the database owner; it should cover tour repository queries, retrieval using era slugs and UUIDs, and rate limiting across app instances.
+
+The frontend was verified with the project’s existing Vitest suite (**5 passed**) and a production TypeScript/Vite build. The keyboard interaction tests use jsdom.
+
+The chat component was also mounted in a temporary Playwright harness with a mocked API response and exercised in headless Chromium: keyboard focus reached the language selector, character selector, question, send button, citation, and retry action; focus returned to the question after the response. Axe reported **0 violations** for WCAG 2.0/2.1 Level A and AA rules. This is a component-level audit; it does not audit other pages or screen-reader behavior.
 
 ## Existing Unrelated Working-Tree Change
 

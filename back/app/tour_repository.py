@@ -2,13 +2,15 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from sqlalchemy import text
 
 from app.contracts.map_explorer import MapPosition
 from app.contracts.tours import TourRecord, TourStopRecord
 from app.specialists.tour_planner import AuthoredStop, AuthoredTour
+
+TourEnvironment = Literal["public", "demo"]
 
 
 def is_visible(approval_status: str, environment: str) -> bool:
@@ -21,7 +23,9 @@ def is_visible(approval_status: str, environment: str) -> bool:
 class TourRepository(Protocol):
     """Source of authored tours for the API and Concierge."""
 
-    async def list_tours(self, *, locale: str, environment: str = "public") -> tuple[AuthoredTour, ...]:
+    async def list_tours(
+        self, *, locale: str, environment: TourEnvironment
+    ) -> tuple[AuthoredTour, ...]:
         """Return tours with authored stops in their authored order."""
 
     async def location_statuses(
@@ -54,7 +58,9 @@ class InMemoryTourRepository:
         self._records = tuple(records)
         self._approval_status = approval_status
 
-    async def list_tours(self, *, locale: str, environment: str = "public") -> tuple[AuthoredTour, ...]:
+    async def list_tours(
+        self, *, locale: str, environment: TourEnvironment
+    ) -> tuple[AuthoredTour, ...]:
         del locale
         if self._records and not is_visible(self._approval_status, environment):
             return ()
@@ -120,8 +126,9 @@ class PostgresTourRepository:
             {"environment": environment},
         )
 
-    async def list_tours(self, *, locale: str, environment: str = "public") -> tuple[AuthoredTour, ...]:
-        await self._apply_environment(environment)
+    async def list_tours(
+        self, *, locale: str, environment: TourEnvironment
+    ) -> tuple[AuthoredTour, ...]:
         result = await self._session.execute(
             text(
                 """
@@ -141,17 +148,28 @@ class PostgresTourRepository:
                            ) FILTER (WHERE ts.place_id IS NOT NULL),
                            '[]'::jsonb
                        ) AS stops
-                FROM public_tours t
-                LEFT JOIN public_tour_interests ti ON ti.tour_id = t.id
-                LEFT JOIN public_tour_stops ts ON ts.tour_id = t.id
-                LEFT JOIN public_places pp
-                  ON pp.id = ts.place_id AND pp.locale::text = :locale
-                WHERE t.locale::text = :locale
-                GROUP BY t.id, t.title, t.duration_minutes
+                FROM tours t
+                JOIN approved_content ac
+                  ON ac.ref_tour_id = t.id
+                 AND (
+                     ac.approval_status = 'public_approved'
+                     OR (:environment = 'demo' AND ac.approval_status = 'demo_approved')
+                 )
+                JOIN tour_translations tt
+                  ON tt.tour_id = t.id
+                 AND tt.locale::text = :locale
+                 AND tt.review_status = 'reviewed'
+                LEFT JOIN tour_interests ti ON ti.tour_id = t.id
+                LEFT JOIN interests i ON i.id = ti.interest_id
+                LEFT JOIN tour_stops ts ON ts.tour_id = t.id
+                LEFT JOIN place_translations pt
+                  ON pt.place_id = ts.place_id
+                 AND pt.locale::text = :locale
+                GROUP BY t.id, tt.title, t.duration_minutes
                 ORDER BY t.id
                 """
             ),
-            {"locale": locale},
+            {"locale": locale, "environment": environment},
         )
         return tuple(self._to_tour(row) for row in result.mappings().all())
 

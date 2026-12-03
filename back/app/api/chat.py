@@ -7,9 +7,12 @@ from fastapi import APIRouter, Depends, Request, status
 from fastapi.responses import JSONResponse
 
 from app.concierge import Concierge
-from app.composition import Claim, compose_llm_history_candidate, compose_llm_translation
+from app.composition import compose_llm_history_candidate, compose_llm_translation
 from app.config import settings
 from app.contracts.chat import ChatRequest, ErrorBody, ErrorResponse
+from app.conversation_repository import (
+    ConversationRepository, InMemoryConversationRepository, PostgresConversationRepository,
+)
 from app.guard import Guard, InputGuardResult
 from app.fallback import FallbackHandler
 from app.idempotency import IdempotencyState, PostgresIdempotencyStore, StoredResponse
@@ -23,11 +26,26 @@ from app.specialists.era_historian import EraHistorian
 from app.specialists.character_guide import CharacterGuide
 from app.specialists.map_explorer import MapExplorer
 from app.specialists.tour_planner import ConversationMessage
+from app.uc10_adapters import (
+    EraHistorianAdapter,
+    FallbackAdapter,
+    GuardAdapter,
+    LLMCompositionAdapter,
+    MapExplorerAdapter,
+)
+from app.uc10_concierge import (
+    CompoundConcierge,
+    Config as UC10Config,
+    HISTORIAN as UC10_HISTORIAN,
+    MAP as UC10_MAP,
+    Question as UC10Question,
+)
 from app.tour_repository import InMemoryTourRepository, PostgresTourRepository
 
 router = APIRouter(prefix="/api/v1", tags=["chat"])
 # In-memory adapter is retained for isolated unit/API tests; production injects PostgreSQL below.
 rate_limiter = SlidingWindowRateLimiter(limit=settings.chat_rate_limit_per_minute, window_seconds=60)
+seed_conversation_repository = InMemoryConversationRepository()
 
 CHARACTER_METADATA = {
     "khufu": {"id": "khufu", "name": "Khufu", "label": "role-play", "era": "Old Kingdom"},
@@ -51,6 +69,7 @@ async def get_concierge() -> AsyncGenerator[Concierge, None]:
             character_guide=CharacterGuide(retrieval),
             tour_retrieval=retrieval,
             tour_repository=InMemoryTourRepository(),
+            conversation_repository=seed_conversation_repository,
         )
         return
 
@@ -64,6 +83,7 @@ async def get_concierge() -> AsyncGenerator[Concierge, None]:
             character_guide=CharacterGuide(retrieval),
             tour_retrieval=retrieval,
             tour_repository=PostgresTourRepository(session),
+            conversation_repository=PostgresConversationRepository(session),
         )
 
 
@@ -116,6 +136,7 @@ def _contract_error(
         ChatTraceEvent(
             request_id=str(request.request_id),
             trace_id=str(trace_id),
+            input_kind=request.input,
             message_length=len(request.message),
             plan=(),
             guard_decision=None,
@@ -168,6 +189,7 @@ def _write_trace(request: ChatRequest, response: StoredResponse) -> None:
         ChatTraceEvent(
             request_id=str(request.request_id),
             trace_id=str(payload.get("trace_id", request.request_id)),
+            input_kind=request.input,
             message_length=len(request.message),
             plan=tuple(
                 {"specialist": str(item.get("specialist")), "status": str(item.get("status"))}
@@ -609,18 +631,7 @@ def _tour_response(request: ChatRequest, result) -> StoredResponse:
             decision, reason_code, tour, response_status = "qualify", "not_supported", None, "ok"
         else:
             assert planner_result.tour is not None
-            claims = tuple(
-                Claim(
-                    claim_id=f"tour-stop-{stop.order}",
-                    text=stop.reason,
-                    evidence_ids=tuple(item.chunk_id for item in stop.evidence),
-                )
-                for stop in planner_result.tour.stops
-                if stop.reason is not None
-            )
-            evidence = tuple(item for stop in planner_result.tour.stops for item in stop.evidence)
-            provenance = Guard.check_provenance(claims, evidence)
-            allowed_claims = set(provenance.allowed_claim_ids)
+
             tour = {
                 "tour_id": planner_result.tour.tour_id,
                 "name": planner_result.tour.name,
@@ -630,12 +641,16 @@ def _tour_response(request: ChatRequest, result) -> StoredResponse:
                         "place_id": stop.place_id,
                         "name": stop.name,
                         "reason": (
-                            stop.reason if f"tour-stop-{stop.order}" in allowed_claims else None
+                            stop.reason
+                            if stop.reason is not None and bool(stop.evidence) and stop.provenance_approved
+                            else None
                         ),
                         "evidence": [
                             {"content_id": item.content_id, "chunk_id": item.chunk_id, "locale": item.locale}
                             for item in stop.evidence
-                        ] if f"tour-stop-{stop.order}" in allowed_claims else [],
+                        ] if (
+                            stop.reason is not None and bool(stop.evidence) and stop.provenance_approved
+                        ) else [],
                         **({"location_note": "Location is not available."}
                            if stop.map_position and stop.map_position.status == "unavailable" else {}),
                     }
@@ -643,33 +658,37 @@ def _tour_response(request: ChatRequest, result) -> StoredResponse:
                 ],
             }
             all_reasons_supported = bool(planner_result.tour.stops) and all(
-                stop.reason is not None
-                and stop.evidence
-                and f"tour-stop-{stop.order}" in allowed_claims
+                stop.provenance_approved and stop.reason is not None and bool(stop.evidence)
                 for stop in planner_result.tour.stops
             )
+            seen_sources: set[tuple[str, str]] = set()
+            for stop in planner_result.tour.stops:
+                if stop.reason is None or not stop.evidence or not stop.provenance_approved:
+                    continue
+                for evidence in stop.evidence:
+                    source_key = (evidence.source_id, evidence.source_url)
+                    if source_key in seen_sources:
+                        continue
+                    seen_sources.add(source_key)
+                    citations.append(
+                        {
+                            "citation_id": f"c{len(citations) + 1}",
+                            "title": evidence.source_title,
+                            "source_url": evidence.source_url,
+                            "locale": evidence.source_locale,
+                        }
+                    )
             if all_reasons_supported:
                 text = f"Here is the {planner_result.tour.name} tour."
-                seen_sources: set[tuple[str, str]] = set()
-                for stop in planner_result.tour.stops:
-                    for evidence in stop.evidence:
-                        source_key = (evidence.source_id, evidence.source_url)
-                        if source_key in seen_sources:
-                            continue
-                        seen_sources.add(source_key)
-                        citations.append(
-                            {
-                                "citation_id": f"c{len(citations) + 1}",
-                                "title": evidence.source_title,
-                                "source_url": evidence.source_url,
-                                "locale": evidence.locale,
-                            }
-                        )
                 decision, reason_code, response_status = "allow", "supported", "ok"
             else:
                 notes = []
                 for stop in planner_result.tour.stops:
-                    if stop.reason is None or f"tour-stop-{stop.order}" not in allowed_claims:
+                    if (
+                        stop.reason is None
+                        or not stop.evidence
+                        or not stop.provenance_approved
+                    ):
                         notes.append(f"No approved description is available for {stop.name}.")
                     if stop.map_position and stop.map_position.status == "unavailable":
                         notes.append(f"The location of {stop.name} is not available.")
@@ -877,6 +896,7 @@ async def post_chat(
         character_id=request.character_id,
         request_id=str(request.request_id),
         trace_id=str(trace_id),
+        conversation_id=str(request.conversation_id) if request.conversation_id else None,
         conversation=tuple(
             ConversationMessage(
                 role=message.role,
@@ -891,7 +911,74 @@ async def post_chat(
     elif result.intent == "location":
         response = _location_response(request, result, directions=directions_request)
     elif result.intent == "history_and_location":
-        response = _compound_response(request, result, directions=directions_request)
+        if result.status == "clarify":
+            response = _compound_response(request, result, directions=directions_request)
+        else:
+            historian_adapter = EraHistorianAdapter(
+                concierge._era_historian,
+                locale=request.locale,
+                environment=settings.content_environment,
+            )
+            map_adapter = MapExplorerAdapter(
+                concierge._map_explorer,
+                locale=request.locale,
+                environment=settings.content_environment,
+            )
+            fallback_adapter = FallbackAdapter()
+            uc10 = CompoundConcierge(
+                {UC10_HISTORIAN: historian_adapter, UC10_MAP: map_adapter},
+                GuardAdapter(),
+                LLMCompositionAdapter(llm_client, generation_enabled=settings.llm_generation_enabled),
+                fallback_adapter,
+                config=UC10Config(
+                    retry_limit=settings.concierge_retry_limit,
+                    repair_limit=settings.concierge_repair_limit,
+                ),
+            )
+            artefact = concierge._compound_place_query(request.message)
+            uc10_resp = uc10.ask(UC10Question(text=request.message, artefact=artefact))
+            all_citations = {
+                **historian_adapter.citation_map,
+                **map_adapter.citation_map,
+                **fallback_adapter.citation_map,
+            }
+            mapped_citations = [
+                {
+                    **all_citations.get(
+                        cid,
+                        {"title": cid, "source_url": cid, "locale": request.locale},
+                    ),
+                    "citation_id": f"c{idx}",
+                }
+                for idx, cid in enumerate(uc10_resp.citations, start=1)
+            ]
+            response = StoredResponse(
+                status_code=uc10_resp.http_status,
+                content={
+                    "request_id": str(request.request_id),
+                    "status": uc10_resp.status,
+                    "completeness": uc10_resp.completeness,
+                    "answer": {
+                        "text": uc10_resp.answer,
+                        "locale": request.locale,
+                        "generated": uc10_resp.generated,
+                    },
+                    "citations": mapped_citations,
+                    "guard": {
+                        "decision": uc10_resp.guard_decision,
+                        "reason_code": uc10_resp.error_code
+                        or ("supported" if uc10_resp.guard_decision == "allow" else uc10_resp.guard_decision),
+                    },
+                    "error_code": uc10_resp.error_code,
+                    "trace": {
+                        "plan": [
+                            {"specialist": entry.specialist, "status": entry.status}
+                            for entry in result.plan
+                        ],
+                        "events": [{"event": e, "detail": d} for e, d in uc10_resp.trace],
+                    },
+                },
+            )
     elif result.intent == "tour":
         response = _tour_response(request, result)
     elif result.intent == "character_chat":
@@ -908,6 +995,14 @@ async def post_chat(
             ),
         )
     _attach_trace_id(response, trace_id)
+    if request.conversation_id is not None:
+        answer = response.content.get("answer")
+        answer_text = answer.get("text") if isinstance(answer, dict) else None
+        await concierge.record_conversation_turns(
+            conversation_id=str(request.conversation_id),
+            visitor_message=request.message,
+            concierge_message=answer_text if isinstance(answer_text, str) else None,
+        )
     await idempotency_store.complete(request.request_id, response)
     _write_trace(request, response)
     return JSONResponse(status_code=response.status_code, content=response.content)

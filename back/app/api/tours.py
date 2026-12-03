@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 
 from app.config import settings
 from app.contracts.tours import TourRecord
-from app.seed_tours import approved_seed_tours
+from app.seed_tour_content import approved_seed_tours
 from app.tour_repository import InMemoryTourRepository, PostgresTourRepository, TourRepository
 
 router = APIRouter(prefix="/api/v1/tours", tags=["tours"])

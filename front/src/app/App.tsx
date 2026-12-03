@@ -1,19 +1,21 @@
 import React, { useState } from 'react'
 
 import { Chat } from '../features/chat'
+import { Home } from '../features/home'
 import { TourFollower } from '../features/tour'
 
 import './app.css'
 
-type View = 'concierge' | 'tours'
+type View = 'home' | 'concierge' | 'tours'
 
 const TABS: Array<{ id: View; label: string }> = [
+  { id: 'home', label: 'Home' },
   { id: 'concierge', label: 'Concierge' },
   { id: 'tours', label: 'Tours' },
 ]
 
 export const App: React.FC = () => {
-  const [view, setView] = useState<View>('concierge')
+  const [view, setView] = useState<View>('home')
 
   return (
     <div className="gem-app">
@@ -30,7 +32,9 @@ export const App: React.FC = () => {
           </button>
         ))}
       </nav>
-      {view === 'concierge' ? <Chat /> : <TourFollower />}
+      {view === 'home' && <Home />}
+      {view === 'concierge' && <Chat />}
+      {view === 'tours' && <TourFollower />}
     </div>
   )
 }

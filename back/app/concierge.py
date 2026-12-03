@@ -1,13 +1,14 @@
 """Central Concierge routing for the first history-only path."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 from typing import Any, Literal
 
 from app.composition import ComposedHistoryAnswer, compose_history_answer
-from app.contracts.map_explorer import MapExplorerResult
+from app.contracts.map_explorer import MapExplorerResult, MapPosition
 from app.contracts.retrieval import Environment, EvidenceItem
+from app.conversation_repository import ConversationRepository
 from app.retrieval import RetrievalEngine
 from app.specialists.era_historian import EraHistorian, HistoryRequest
 from app.specialists.map_explorer import MapExplorer
@@ -61,6 +62,8 @@ class Concierge:
         tours: tuple[AuthoredTour, ...] = (),
         tour_retrieval: RetrievalEngine | None = None,
         tour_repository: TourRepository | None = None,
+        conversation_repository: ConversationRepository | None = None,
+        deadline_ms: int = 5000,
     ) -> None:
         self._era_historian = era_historian
         self._map_explorer = map_explorer or MapExplorer()
@@ -68,6 +71,24 @@ class Concierge:
         self._tours = tours
         self._tour_retrieval = tour_retrieval
         self._tour_repository = tour_repository
+        self._conversation_repository = conversation_repository
+        self._deadline_ms = deadline_ms
+
+    async def record_conversation_turns(
+        self, *, conversation_id: str, visitor_message: str, concierge_message: str | None
+    ) -> None:
+        """Persist the completed visitor/Concierge exchange for clarification follow-ups."""
+        if self._conversation_repository is None:
+            return
+        await self._conversation_repository.append_message(
+            conversation_id=conversation_id,
+            message=ConversationMessage(role="visitor", content=visitor_message),
+        )
+        if concierge_message:
+            await self._conversation_repository.append_message(
+                conversation_id=conversation_id,
+                message=ConversationMessage(role="concierge", content=concierge_message),
+            )
 
     @classmethod
     def _is_history_question(cls, query: str) -> bool:
@@ -116,6 +137,20 @@ class Concierge:
     )
 
     @staticmethod
+    def _is_history_followup(query: str) -> bool:
+        """Recognize concise questions whose subject is a prior visitor turn."""
+        normalized = " ".join(query.casefold().split())
+        english_followup = re.search(
+            r"\b(?:when|where|who|what|how)\b.{0,50}\b(?:it|that|this|he|she|they|them)\b",
+            normalized,
+        )
+        arabic_followup = any(
+            marker in normalized
+            for marker in ("متى كان ذلك", "متى حدث ذلك", "أين هو", "أين هي", "من بناه", "ما تاريخه")
+        )
+        return bool(english_followup or arabic_followup)
+
+    @staticmethod
     def _trim_place(value: str) -> str | None:
         """Trim surrounding punctuation without altering the place name itself."""
         return value.strip().rstrip("؟?.!,: ").strip() or None
@@ -132,6 +167,21 @@ class Concierge:
             if normalized.startswith(prefix):
                 return cls._trim_place(normalized[len(prefix):])
         return None
+
+    @staticmethod
+    def _is_location_followup(query: str) -> bool:
+        """Recognize short location questions that refer to a prior explicit place."""
+        normalized = " ".join(query.casefold().replace("’", "'").strip().rstrip("؟?.! ").split())
+        english_followup = re.fullmatch(
+            r"(?:where(?: is|'s) (?:it|that)|what(?: is|'s) (?:near|nearby|close to) (?:it|that)|"
+            r"what(?: is|'s) nearby(?: (?:it|that))?)(?: (?:located|now))?",
+            normalized,
+        )
+        arabic_followup = normalized in {
+            "أين هو", "أين هي", "ما القريب منه", "ما القريب منها",
+            "ما الأماكن القريبة منه", "ما الأماكن القريبة منها",
+        }
+        return bool(english_followup or arabic_followup)
 
     @staticmethod
     def _compound_place_query(query: str) -> str | None:
@@ -174,8 +224,24 @@ class Concierge:
                 candidate = candidate.removeprefix("i like ").removeprefix("i am interested in ")
                 candidate = candidate.removeprefix("i'm interested in ").removeprefix("interested in ")
                 candidate = " ".join(candidate.replace("_", " ").replace("-", " ").split())
-                if candidate in known:
-                    interests = (known[candidate],)
+                matches: list[tuple[int, int, str]] = []
+                for normalized_interest, original_interest in known.items():
+                    match = re.search(
+                        rf"(?<!\w){re.escape(normalized_interest)}(?!\w)", candidate
+                    )
+                    if match is not None:
+                        matches.append((match.start(), match.end(), original_interest))
+                if matches:
+                    selected_matches: list[tuple[int, int, str]] = []
+                    for match in sorted(matches, key=lambda item: (item[0], -(item[1] - item[0]))):
+                        if any(match[0] < end and start < match[1] for start, end, _ in selected_matches):
+                            continue
+                        selected_matches.append(match)
+                    interests = tuple(
+                        dict.fromkeys(
+                            interest for _, _, interest in selected_matches
+                        )
+                    )
                     break
         return minutes, interests
 
@@ -190,9 +256,21 @@ class Concierge:
         character_id: str | None = None,
         request_id: str = "concierge-routing",
         trace_id: str = "concierge-routing",
+        conversation_id: str | None = None,
         conversation: tuple[ConversationMessage, ...] = (),
     ) -> ConciergeResult:
         """Route only the specialists prescribed by Appendix A.4; they never call one another."""
+        # Load prior conversation messages by conversation_id when a repository is configured.
+        merged_conversation = tuple(conversation)
+        if conversation_id is not None and self._conversation_repository is not None:
+            prior = await self._conversation_repository.list_messages(
+                conversation_id=conversation_id, limit=50
+            )
+            existing_messages = {(msg.role, msg.content) for msg in merged_conversation}
+            merged_conversation = tuple(
+                msg for msg in prior if (msg.role, msg.content) not in existing_messages
+            ) + merged_conversation
+
         if character_id is not None:
             character_result = await self._character_guide.answer(
                 query, character_id=character_id, locale=locale, environment=environment
@@ -208,15 +286,44 @@ class Concierge:
             )
 
         normalized_query = " ".join(query.casefold().split())
-        is_tour_clarification_reply = any(
-            message.role == "concierge"
-            and "tour" in message.content.casefold()
-            and ("interest" in message.content.casefold() or "time" in message.content.casefold())
-            for message in conversation
+        history_followup = self._is_history_followup(query)
+        history_subject_turn = next(
+            (
+                message
+                for message in reversed(merged_conversation)
+                if message.role == "visitor" and not self._is_history_followup(message.content)
+            ),
+            None,
+        )
+        history_query = (
+            f"{history_subject_turn.content} {query}"
+            if history_followup and history_subject_turn is not None
+            else query
+        )
+        last_agent_message = next(
+            (
+                message
+                for message in reversed(merged_conversation)
+                if message.role in ("concierge", "specialist")
+            ),
+            None,
+        )
+        last_agent_text = last_agent_message.content.casefold() if last_agent_message else ""
+        is_tour_clarification_reply = bool(
+            last_agent_message
+            and ("?" in last_agent_text or "؟" in last_agent_text)
+            and (
+                "tour" in last_agent_text
+                or last_agent_message.specialist == "tour_planner"
+            )
+            and any(
+                term in last_agent_text
+                for term in ("interest", "time")
+            )
         )
         if "tour" in normalized_query or is_tour_clarification_reply:
             visitor_turns = tuple(
-                message.content for message in conversation if message.role == "visitor"
+                message.content for message in merged_conversation if message.role == "visitor"
             ) + (query,)
             tours = (
                 await self._tour_repository.list_tours(locale=locale, environment=environment)
@@ -252,25 +359,40 @@ class Concierge:
                     locale=locale,
                     time_minutes=time_minutes,
                     interests=interests,
-                    conversation=conversation + (ConversationMessage("visitor", query),),
+                    conversation=merged_conversation + (ConversationMessage("visitor", query),),
+                    deadline_ms=self._deadline_ms,
                 ),
             )
-            if self._tour_retrieval is not None:
-                location_statuses = (
-                    await self._tour_repository.location_statuses(
-                        tuple(stop.place_id for stop in tour_result.tour.stops),
-                        locale=locale,
-                        environment=environment,
-                    )
-                    if self._tour_repository is not None and tour_result.tour is not None
-                    else None
+            location_statuses = (
+                await self._tour_repository.location_statuses(
+                    tuple(stop.place_id for stop in tour_result.tour.stops),
+                    locale=locale,
+                    environment=environment,
                 )
+                if self._tour_repository is not None and tour_result.tour is not None
+                else None
+            )
+            if self._tour_retrieval is not None:
                 tour_result = await TourPlanner.enrich_stop_reasons(
                     tour_result,
                     retrieval=self._tour_retrieval,
                     locale=locale,
                     environment=environment,
                     location_statuses=location_statuses,
+                )
+            elif tour_result.tour is not None and location_statuses is not None:
+                stops = tuple(
+                    replace(
+                        stop,
+                        map_position=MapPosition(
+                            status=location_statuses.get(stop.place_id, "unavailable")
+                        ),
+                    )
+                    for stop in tour_result.tour.stops
+                )
+                tour_result = replace(
+                    tour_result,
+                    tour=replace(tour_result.tour, stops=stops),
                 )
             plan_status: Literal["ok", "not_found"] = "ok" if tour_result.status == "ok" else "not_found"
             return ConciergeResult(
@@ -280,7 +402,19 @@ class Concierge:
                 tour_result=tour_result,
             )
 
-        place_query = self._location_place_query(query)
+        if self._is_location_followup(query):
+            place_query = next(
+                (
+                    extracted
+                    for message in reversed(merged_conversation)
+                    if message.role == "visitor"
+                    and not self._is_location_followup(message.content)
+                    and (extracted := self._location_place_query(message.content)) is not None
+                ),
+                None,
+            )
+        else:
+            place_query = self._location_place_query(query)
         compound_place_query = self._compound_place_query(query)
         if compound_place_query is not None and self._is_history_question(query):
             history_result = await self._era_historian.retrieve_evidence(
@@ -337,12 +471,12 @@ class Concierge:
                 map_result=map_result,
             )
 
-        if not self._is_history_question(query):
+        if not self._is_history_question(query) and not (history_followup and history_subject_turn):
             return ConciergeResult(intent="unclear", status="clarify")
 
         result = await self._era_historian.retrieve_evidence(
             HistoryRequest(
-                query=query,
+                query=history_query,
                 locale=locale,
                 environment=environment,
                 museum_scope=museum_scope,

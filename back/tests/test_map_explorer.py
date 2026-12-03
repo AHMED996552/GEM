@@ -87,3 +87,4 @@ async def test_arabic_letter_variants_are_normalised_for_exact_matching():
     result = await explorer.find_place("قاعة الازهر", locale="ar", environment="public")
 
     assert result.status == "ok"
+    assert result.source_locale == "ar"

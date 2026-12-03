@@ -79,3 +79,42 @@ async def test_cleopatra_vii_modern_question_is_marked_out_of_era(question):
     assert result.status == "out_of_era"
     assert result.evidence == ()
     assert result.answer is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "question",
+    [
+        "What happened in 1200 CE?",
+        "What happened in AD 2024?",
+        "What happened in 2024?",
+        "ما رأيك في الإنترنت؟",
+        "ماذا حدث في عام 2024 ميلادي؟",
+        "ماذا حدث بعد وفاتك؟",
+    ],
+)
+async def test_explicit_ce_modern_year_and_arabic_markers_are_out_of_era(question):
+    result = await CharacterGuide(RetrievalEngine(approved_seed_evidence())).answer(
+        question, character_id="khufu", locale="ar" if any("\u0600" <= c <= "\u06ff" for c in question) else "en"
+    )
+
+    assert result.status == "out_of_era"
+    assert result.evidence == ()
+    assert result.answer is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "question",
+    [
+        "What happened around 1550 BCE?",
+        "What happened around 1550 BC?",
+        "ماذا حدث حوالي 1550 قبل الميلاد؟",
+    ],
+)
+async def test_bce_dates_are_not_mistaken_for_modern_out_of_era_questions(question):
+    result = await CharacterGuide(RetrievalEngine(approved_seed_evidence())).answer(
+        question, character_id="khufu", locale="ar" if any("\u0600" <= c <= "\u06ff" for c in question) else "en"
+    )
+
+    assert result.status != "out_of_era"
