@@ -1,13 +1,14 @@
 :root {
-  --gem-bg: #faf6ee;
-  --gem-bg-alt: #f3ece0;
+  --gem-bg: #f8f5ee;
+  --gem-bg-alt: #ede5d4;
+  --gem-bg-notice: #f4ebdd;
   --gem-surface: #ffffff;
   --gem-surface-muted: #f8f3e9;
   --gem-border: #e4dac6;
   --gem-border-strong: #cdbfa4;
-  --gem-ink: #1b1b1d;
-  --gem-ink-muted: #5d5546;
-  --gem-gold: #b8893b;
+  --gem-ink: #1f2933;
+  --gem-ink-muted: #66727d;
+  --gem-gold: #b58a3a;
   --gem-gold-dark: #8a6626;
   --gem-navy: #1e3a5a;
   --gem-allow-bg: #e9efdd;
@@ -19,7 +20,7 @@
   --gem-radius: 10px;
   --gem-radius-sm: 6px;
   --gem-serif: "Playfair Display", Georgia, "Times New Roman", serif;
-  --gem-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --gem-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
   --gem-mono: ui-monospace, "SFMono-Regular", Menlo, monospace;
   --gem-eyebrow-size: 0.72rem;
   --gem-eyebrow-spacing: 0.12em;
