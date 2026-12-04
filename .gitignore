@@ -81,3 +81,5 @@ Thumbs.db
 *.sqlite
 *.sqlite3
 *.db
+/back/.uc11_cert.pem
+/back/.uc11_key.pem

@@ -18,6 +18,8 @@
 # Do not add new logic here that is not also planned for app/concierge.py.
 from __future__ import annotations
 
+import asyncio
+import inspect
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
@@ -34,6 +36,34 @@ CLARIFY = "Which artefact do you mean?"
 RETRY_OFFER = "This is limited approved content. Please try again."
 UNAVAILABLE = "The service is temporarily unavailable."
 BLOCKED = "This answer cannot be shown."
+REDIRECTED = "I can help with GEM history and museum topics."
+
+_LOCALIZED_TEXTS: dict[str, dict[str, str]] = {
+    "en": {
+        "location_missing": LOCATION_MISSING,
+        "history_missing": HISTORY_MISSING,
+        "no_result": NO_RESULT,
+        "clarify": CLARIFY,
+        "retry_offer": RETRY_OFFER,
+        "unavailable": UNAVAILABLE,
+        "blocked": BLOCKED,
+        "redirected": REDIRECTED,
+    },
+    "ar": {
+        "location_missing": "الموقع غير متاح.",
+        "history_missing": "السجل التاريخي غير متاح.",
+        "no_result": "لم يتم العثور على محتوى معتمد لهذا السؤال.",
+        "clarify": "أي قطعة أثرية تقصد؟",
+        "retry_offer": "هذا محتوى معتمد محدود. يرجى المحاولة مرة أخرى.",
+        "unavailable": "الخدمة غير متاحة مؤقتاً.",
+        "blocked": "لا يمكن عرض هذه الإجابة.",
+        "redirected": "يمكنني المساعدة في مواضيع تاريخ المتحف المصري الكبير.",
+    },
+}
+
+
+def _msg(locale: str, key: str) -> str:
+    return _LOCALIZED_TEXTS.get(locale, _LOCALIZED_TEXTS["en"])[key]
 
 
 class ProviderError(Exception):
@@ -66,6 +96,7 @@ class SpecialistReply:
 class Question:
     text: str
     artefact: Optional[str] = None
+    locale: str = "en"
 
 
 @dataclass
@@ -87,19 +118,16 @@ class Response:
     trace: list[tuple[str, Any]] = field(default_factory=list)
 
 
-class Gateway:
-    """The only way to reach a specialist. Specialists cannot call each other."""
+class SpecialistGateway:
+    """Restricted gateway given to each specialist; bound to that specialist's name."""
 
-    def __init__(self, specialists: dict[str, Any], trace: list[tuple[str, Any]]) -> None:
-        self._specialists = specialists
+    def __init__(self, bound_name: str, trace: list[tuple[str, Any]]) -> None:
+        self._bound_name = bound_name
         self._trace = trace
 
     def call(self, caller: str, target: str, question: Question) -> SpecialistReply:
-        if caller != "concierge":
-            self._trace.append(("refused_call", f"{caller}->{target}"))
-            raise CallRefused(f"{caller} may not call {target}")
-        self._trace.append(("call", target))
-        return self._specialists[target].handle(question)
+        self._trace.append(("refused_call", f"{self._bound_name}->{target}"))
+        raise CallRefused(f"{self._bound_name} may not call {target}")
 
 
 def _default_aggregate(results: dict[str, SpecialistReply]) -> list[Claim]:
@@ -107,6 +135,12 @@ def _default_aggregate(results: dict[str, SpecialistReply]) -> list[Claim]:
     for reply in results.values():
         claims.extend(reply.claims)
     return claims
+
+
+async def _maybe_await(value: Any) -> Any:
+    if inspect.isawaitable(value):
+        return await value
+    return value
 
 
 class CompoundConcierge:
@@ -137,6 +171,10 @@ class CompoundConcierge:
         return reply.status == NOT_FOUND
 
     def ask(self, q: Question) -> Response:
+        """Synchronous wrapper for unit tests; app code must await ask_async()."""
+        return asyncio.run(self.ask_async(q))
+
+    async def ask_async(self, q: Question) -> Response:
         trace: list[tuple[str, Any]] = []
         trace.append(("input_check", "allow"))
 
@@ -145,7 +183,7 @@ class CompoundConcierge:
             trace.append(("response_returned", "ok"))
             return Response(
                 "ok",
-                CLARIFY,
+                _msg(q.locale, "clarify"),
                 guard_decision="clarify",
                 generated=False,
                 trace=trace,
@@ -153,12 +191,17 @@ class CompoundConcierge:
 
         plan = [HISTORIAN, MAP]
         trace.append(("plan", list(plan)))
-        gateway = Gateway(self.specialists, trace)
-        for specialist in self.specialists.values():
-            specialist.gateway = gateway
+        for name, specialist in self.specialists.items():
+            specialist.gateway = SpecialistGateway(name, trace)
+
+        async def _dispatch(target: str) -> SpecialistReply:
+            trace.append(("call", target))
+            return await _maybe_await(self.specialists[target].handle(q))
 
         trace.append(("dispatch", tuple(plan)))
-        results = {n: gateway.call("concierge", n, q) for n in plan}
+        results = {}
+        for n in plan:
+            results[n] = await _dispatch(n)
 
         retries = {n: 0 for n in plan}
         bad = [n for n, r in results.items() if not self._valid(r)]
@@ -170,7 +213,7 @@ class CompoundConcierge:
             for n in retryable:
                 retries[n] += 1
                 trace.append(("reexecute", n))
-                results[n] = gateway.call("concierge", n, q)
+                results[n] = await _dispatch(n)
             bad = [n for n, r in results.items() if not self._valid(r)]
         if bad:
             trace.append(("discard_invalid", tuple(bad)))
@@ -186,31 +229,31 @@ class CompoundConcierge:
                 trace.append(("reaggregate", None))
 
         usable = list(claims or [])
-        if not usable:
+        supported = [c for c in usable if c.supported and c.citation]
+        qualified = len(supported) != len(usable)
+        if qualified:
+            trace.append(("claims_removed", len(usable) - len(supported)))
+
+        if not supported:
             trace.append(("no_result", None))
             trace.append(("guard_decision", "qualify"))
             trace.append(("response_returned", "ok"))
             return Response(
                 "ok",
-                NO_RESULT,
+                _msg(q.locale, "no_result"),
                 guard_decision="qualify",
                 generated=False,
                 trace=trace,
             )
 
         missing_text: list[str] = []
-        if not any(c.kind == "location" for c in usable):
-            missing_text.append(LOCATION_MISSING)
-        if not any(c.kind == "history" for c in usable):
-            missing_text.append(HISTORY_MISSING)
-
-        supported = [c for c in usable if c.supported and c.citation]
-        qualified = len(supported) != len(usable)
-        if qualified:
-            trace.append(("claims_removed", len(usable) - len(supported)))
+        if not any(c.kind == "location" for c in supported):
+            missing_text.append(_msg(q.locale, "location_missing"))
+        if not any(c.kind == "history" for c in supported):
+            missing_text.append(_msg(q.locale, "history_missing"))
 
         try:
-            text = self.llm.compose(supported)
+            text = await _maybe_await(self.llm.compose(supported))
         except ProviderError:
             return self._degraded(q, trace)
 
@@ -220,7 +263,7 @@ class CompoundConcierge:
 
         repairs = 0
         while True:
-            decision = self.guard.check(answer, completeness, qualified)
+            decision = await _maybe_await(self.guard.check(answer, completeness, qualified))
             trace.append(("guard_decision", decision))
             if decision != "repair":
                 break
@@ -231,9 +274,16 @@ class CompoundConcierge:
             repairs += 1
             trace.append(("repair", repairs))
             try:
-                answer = " ".join([self.llm.compose(supported)] + missing_text)
+                answer = " ".join([await _maybe_await(self.llm.compose(supported))] + missing_text)
             except ProviderError:
                 return self._degraded(q, trace)
+
+        if decision == "block":
+            answer = _msg(q.locale, "blocked")
+            citations = []
+        elif decision == "redirect":
+            answer = _msg(q.locale, "redirected")
+            citations = []
 
         status = "partial" if missing_text else "ok"
         trace.append(("response_returned", status))
@@ -253,7 +303,7 @@ class CompoundConcierge:
             trace.append(("response_returned", "error"))
             return Response(
                 "error",
-                UNAVAILABLE,
+                _msg(q.locale, "unavailable"),
                 error_code="service_unavailable",
                 http_status=503,
                 generated=False,
@@ -262,7 +312,7 @@ class CompoundConcierge:
         trace.append(("response_returned", "degraded"))
         return Response(
             "degraded",
-            " ".join([c.text for c in content] + [RETRY_OFFER]),
+            " ".join([c.text for c in content] + [_msg(q.locale, "retry_offer")]),
             [c.citation for c in content if c.citation is not None],
             generated=False,
             trace=trace,

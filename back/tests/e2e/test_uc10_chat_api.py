@@ -122,6 +122,33 @@ def test_uc10_api_no_usable_result_returns_qualify_without_llm(client):
     assert body["answer"]["generated"] is False
 
 
+def test_uc10_api_provider_error_returns_degraded_when_fallback_exists(client, monkeypatch):
+    class BrokenLLM:
+        is_configured = True
+
+        async def generate(self, prompt: str, system_prompt: str | None = None) -> dict[str, str]:
+            raise RuntimeError("secret-provider-stacktrace")
+
+    monkeypatch.setattr("app.api.chat.settings.llm_generation_enabled", True)
+    app.dependency_overrides[get_concierge] = lambda: _build_real_concierge()
+    app.dependency_overrides[get_llm_client] = lambda: BrokenLLM()
+    try:
+        resp = client.post(
+            "/api/v1/chat",
+            json=_payload("44444444-4444-4444-8444-444444444444", "Tell me about Khufu and where is Unknown Hall?"),
+        )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "degraded"
+    assert body["answer"]["generated"] is False
+    assert "King Khufu, known to the Greeks as Cheops, was the builder of the Great Pyramid of Giza." in body["answer"]["text"]
+    assert len(body["citations"]) >= 1
+    assert "secret-provider-stacktrace" not in str(body)
+
+
 def test_uc10_api_provider_error_returns_503_when_no_fallback(client, monkeypatch):
     class BrokenLLM:
         is_configured = True
@@ -130,6 +157,7 @@ def test_uc10_api_provider_error_returns_503_when_no_fallback(client, monkeypatc
             raise RuntimeError("secret-provider-stacktrace")
 
     monkeypatch.setattr("app.api.chat.settings.llm_generation_enabled", True)
+    monkeypatch.setattr("app.uc10_adapters.FallbackAdapter.get", lambda self, key, default=None: None)
     app.dependency_overrides[get_concierge] = lambda: _build_real_concierge()
     app.dependency_overrides[get_llm_client] = lambda: BrokenLLM()
     try:

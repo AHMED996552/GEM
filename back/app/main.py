@@ -1,13 +1,16 @@
 """GEM Backend FastAPI Application entry point."""
+from pathlib import Path
 from uuid import UUID, uuid4
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 
-from app.api.auth import router as auth_router
+from app.api.auth import auth_test_router, router as auth_router
 from app.api.chat import router as chat_router
 from app.api.content import router as content_router
+from app.api.me import me_test_router, router as me_router
 from app.api.middleware import LoggingMiddleware
 from app.api.places import router as places_router
 from app.api.speech import router as speech_router
@@ -73,7 +76,16 @@ def create_app() -> FastAPI:
     app.include_router(content_router)
     app.include_router(tours_router)
     app.include_router(auth_router)
+    app.include_router(me_router)
+    if settings.uc11_test_mode:
+        settings.validate_uc11_test_mode()
+        app.include_router(auth_test_router)
+        app.include_router(me_test_router)
     app.include_router(speech_router)
+
+    coco_test_dir = Path(__file__).resolve().parents[2] / "data" / "Grand Egyptian Museum Augment.coco" / "test"
+    if coco_test_dir.is_dir():
+        app.mount("/api/v1/artefact-images", StaticFiles(directory=str(coco_test_dir)), name="artefact-images")
 
     @app.get("/")
     async def root() -> dict[str, str]:

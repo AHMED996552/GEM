@@ -1,6 +1,6 @@
-import React, { useCallback, useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 
-import { ApiClient } from '../../api/client'
+import { ApiClient, ApiHttpError, fetchTourProgress, updateTourProgress } from '../../api/client'
 
 type Locale = 'ar' | 'en'
 
@@ -104,13 +104,29 @@ const writeProgress = (tourId: string, visited: number[]): void => {
   }
 }
 
-export const TourFollower: React.FC = () => {
+export interface TourFollowerProps {
+  isAuthenticated?: boolean
+  isFavouriteTour?: (tourId: string) => boolean
+  onToggleFavouriteTour?: (tourId: string) => Promise<void> | void
+  onUnauthorized?: () => void
+}
+
+export const TourFollower: React.FC<TourFollowerProps> = ({
+  isAuthenticated = false,
+  isFavouriteTour,
+  onToggleFavouriteTour,
+  onUnauthorized,
+}) => {
   const [locale, setLocale] = useState<Locale>('en')
   const [tours, setTours] = useState<TourSummary[]>([])
   const [selected, setSelected] = useState<string>('')
   const [detail, setDetail] = useState<DetailResponse | null>(null)
   const [visited, setVisited] = useState<number[]>([])
   const [status, setStatus] = useState<'loading' | 'ready' | 'failed'>('loading')
+  const [progressBusy, setProgressBusy] = useState(false)
+  const [favBusy, setFavBusy] = useState(false)
+  const [syncError, setSyncError] = useState<string | null>(null)
+  const localDirtyRef = useRef(false)
   const copy = COPY[locale]
 
   useEffect(() => {
@@ -136,28 +152,61 @@ export const TourFollower: React.FC = () => {
       return
     }
     let active = true
+    localDirtyRef.current = false
+    setSyncError(null)
     client
       .get<DetailResponse>(`/tours/${selected}?locale=${locale}`)
       .then((result) => {
         if (!active) return
         setDetail(result)
         setVisited(readProgress(selected))
+        if (isAuthenticated) {
+          fetchTourProgress(selected)
+            .then((prog) => {
+              if (active && !localDirtyRef.current) {
+                setVisited(prog.visited_stops)
+              }
+            })
+            .catch((err: unknown) => {
+              if (!active) return
+              if (err instanceof ApiHttpError && err.status === 401) {
+                onUnauthorized?.()
+              } else {
+                setSyncError('Unable to load saved tour progress.')
+              }
+            })
+        }
       })
       .catch(() => active && setStatus('failed'))
     return () => {
       active = false
     }
-  }, [selected, locale])
+  }, [selected, locale, isAuthenticated, onUnauthorized])
 
   const toggle = useCallback(
     (order: number) => {
+      if (progressBusy) return
+      localDirtyRef.current = true
       const next = visited.includes(order)
         ? visited.filter((value) => value !== order)
         : [...visited, order].sort((left, right) => left - right)
       setVisited(next)
       writeProgress(selected, next)
+      if (isAuthenticated && selected) {
+        setProgressBusy(true)
+        setSyncError(null)
+        updateTourProgress(selected, next)
+          .catch((err: unknown) => {
+            if (err instanceof ApiHttpError && err.status === 401) {
+              onUnauthorized?.()
+            } else {
+              setSyncError('Unable to save tour progress.')
+            }
+          })
+          .finally(() => setProgressBusy(false))
+      }
     },
-    [visited, selected],
+    [visited, selected, isAuthenticated, progressBusy, onUnauthorized],
   )
 
   const stops = detail?.tour.stops ?? []
@@ -188,6 +237,7 @@ export const TourFollower: React.FC = () => {
 
         {status === 'loading' && <p className="gem-place-note">{copy.loading}</p>}
         {status === 'failed' && <p className="error-message" role="alert">{copy.failed}</p>}
+        {syncError && <p className="error-message" role="alert">{syncError}</p>}
 
         {status === 'ready' && tours.length === 0 && <p className="gem-place-note">{copy.empty}</p>}
 
@@ -209,6 +259,33 @@ export const TourFollower: React.FC = () => {
             <header className="gem-place-head">
               <p className="gem-eyebrow">{copy.stops}</p>
               <h2 className="gem-place-name">{detail.tour.name}</h2>
+              {isAuthenticated && onToggleFavouriteTour && (
+                <button
+                  type="button"
+                  aria-pressed={isFavouriteTour ? isFavouriteTour(detail.tour.tour_id) : false}
+                  disabled={favBusy}
+                  onClick={async () => {
+                    if (favBusy) return
+                    setFavBusy(true)
+                    setSyncError(null)
+                    try {
+                      await onToggleFavouriteTour(detail.tour.tour_id)
+                    } catch {
+                      setSyncError('Unable to update tour favourite.')
+                    } finally {
+                      setFavBusy(false)
+                    }
+                  }}
+                >
+                  {isFavouriteTour && isFavouriteTour(detail.tour.tour_id)
+                    ? locale === 'ar'
+                      ? 'إزالة الجولة من المفضلة'
+                      : 'Saved tour to favourites'
+                    : locale === 'ar'
+                      ? 'حفظ الجولة في المفضلة'
+                      : 'Save tour to favourites'}
+                </button>
+              )}
             </header>
 
             {detail.locale_status === 'other_locale_only' && (

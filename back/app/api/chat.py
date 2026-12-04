@@ -881,7 +881,20 @@ async def post_chat(
         return JSONResponse(status_code=response.status_code, content=response.content)
 
     environment = settings.content_environment if settings.content_environment == "demo" else "public"
-    if settings.llm_generation_enabled and not provider_is_available(llm_client):
+    conv = tuple(
+        ConversationMessage(
+            role=message.role,
+            content=message.content,
+            specialist=message.specialist,
+        )
+        for message in request.conversation_context
+    )
+    intent_hint = concierge.classify_intent(
+        request.message,
+        character_id=request.character_id,
+        conversation=conv,
+    )
+    if intent_hint != "history_and_location" and settings.llm_generation_enabled and not provider_is_available(llm_client):
         fallback = await FallbackHandler(concierge).history_fallback(
             request.message, locale=request.locale, environment=environment
         )
@@ -901,6 +914,92 @@ async def post_chat(
         await idempotency_store.complete(request.request_id, response)
         _write_trace(request, response)
         return JSONResponse(status_code=response.status_code, content=response.content)
+    if intent_hint == "history_and_location":
+        historian_adapter = EraHistorianAdapter(
+            concierge._era_historian,
+            locale=request.locale,
+            environment=environment,
+            trace_id=str(trace_id),
+        )
+        map_adapter = MapExplorerAdapter(
+            concierge._map_explorer,
+            locale=request.locale,
+            environment=environment,
+            trace_id=str(trace_id),
+        )
+        fallback_adapter = FallbackAdapter(locale=request.locale, query_text=request.message)
+        uc10 = CompoundConcierge(
+            {UC10_HISTORIAN: historian_adapter, UC10_MAP: map_adapter},
+            GuardAdapter(),
+            LLMCompositionAdapter(llm_client, generation_enabled=settings.llm_generation_enabled),
+            fallback_adapter,
+            config=UC10Config(
+                retry_limit=settings.concierge_retry_limit,
+                repair_limit=settings.concierge_repair_limit,
+            ),
+        )
+        artefact = concierge._compound_place_query(request.message)
+        uc10_resp = await uc10.ask_async(
+            UC10Question(text=request.message, artefact=artefact, locale=request.locale)
+        )
+        all_citations = {
+            **historian_adapter.citation_map,
+            **map_adapter.citation_map,
+            **fallback_adapter.citation_map,
+        }
+        mapped_citations = [
+            {
+                **all_citations.get(
+                    cid,
+                    {"title": cid, "source_url": cid, "locale": request.locale},
+                ),
+                "citation_id": f"c{idx}",
+            }
+            for idx, cid in enumerate(uc10_resp.citations, start=1)
+        ]
+        response = StoredResponse(
+            status_code=uc10_resp.http_status,
+            content={
+                "contract_version": "1.0",
+                "request_id": str(request.request_id),
+                "status": uc10_resp.status,
+                "completeness": uc10_resp.completeness,
+                "answer": {
+                    "text": (
+                        f"{uc10_resp.answer}\n\nPlease choose between: "
+                        f"{', '.join(c.name for c in map_adapter.ambiguous_candidates)}."
+                        if map_adapter.ambiguous_candidates
+                        else uc10_resp.answer
+                    ),
+                    "locale": request.locale,
+                    "generated": uc10_resp.generated,
+                },
+                "citations": mapped_citations,
+                "guard": {
+                    "decision": "clarify" if map_adapter.ambiguous_candidates else uc10_resp.guard_decision,
+                    "reason_code": (
+                        "ambiguous_place"
+                        if map_adapter.ambiguous_candidates
+                        else uc10_resp.error_code
+                        or ("supported" if uc10_resp.guard_decision == "allow" else uc10_resp.guard_decision)
+                    ),
+                },
+                "proposed_actions": [],
+                "error_code": uc10_resp.error_code,
+                "trace": {
+                    "plan": [
+                        {"specialist": "era_historian", "status": "ok"},
+                        {"specialist": "map_explorer", "status": "ok"},
+                    ],
+                    "events": [{"event": e, "detail": d} for e, d in uc10_resp.trace],
+                },
+            },
+        )
+        _attach_trace_id(response, trace_id)
+        await idempotency_store.complete(request.request_id, response)
+        _write_trace(request, response)
+        return JSONResponse(status_code=response.status_code, content=response.content)
+
     result = await concierge.process_request(
         request.message,
         locale=request.locale,
@@ -929,14 +1028,16 @@ async def post_chat(
             historian_adapter = EraHistorianAdapter(
                 concierge._era_historian,
                 locale=request.locale,
-                environment=settings.content_environment,
+                environment=environment,
+                trace_id=str(trace_id),
             )
             map_adapter = MapExplorerAdapter(
                 concierge._map_explorer,
                 locale=request.locale,
-                environment=settings.content_environment,
+                environment=environment,
+                trace_id=str(trace_id),
             )
-            fallback_adapter = FallbackAdapter()
+            fallback_adapter = FallbackAdapter(locale=request.locale, query_text=request.message)
             uc10 = CompoundConcierge(
                 {UC10_HISTORIAN: historian_adapter, UC10_MAP: map_adapter},
                 GuardAdapter(),
@@ -948,7 +1049,9 @@ async def post_chat(
                 ),
             )
             artefact = concierge._compound_place_query(request.message)
-            uc10_resp = uc10.ask(UC10Question(text=request.message, artefact=artefact))
+            uc10_resp = await uc10.ask_async(
+                UC10Question(text=request.message, artefact=artefact, locale=request.locale)
+            )
             all_citations = {
                 **historian_adapter.citation_map,
                 **map_adapter.citation_map,
@@ -967,6 +1070,7 @@ async def post_chat(
             response = StoredResponse(
                 status_code=uc10_resp.http_status,
                 content={
+                    "contract_version": "1.0",
                     "request_id": str(request.request_id),
                     "status": uc10_resp.status,
                     "completeness": uc10_resp.completeness,
@@ -981,6 +1085,7 @@ async def post_chat(
                         "reason_code": uc10_resp.error_code
                         or ("supported" if uc10_resp.guard_decision == "allow" else uc10_resp.guard_decision),
                     },
+                    "proposed_actions": [],
                     "error_code": uc10_resp.error_code,
                     "trace": {
                         "plan": [
