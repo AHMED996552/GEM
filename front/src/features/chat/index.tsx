@@ -1,6 +1,6 @@
 import React, { FormEvent, useEffect, useId, useRef, useState } from 'react'
 
-import { ApiClient } from '../../api/client'
+import { ApiClient, ApiHttpError, saveConversation } from '../../api/client'
 import { GuardState } from '../../components'
 import { PlaceAnswer, type PlaceBlock } from '../places'
 
@@ -51,7 +51,13 @@ interface ChatResponse {
   tour?: Tour | null
   place?: PlaceBlock | null
   guard?: { decision: 'allow' | 'qualify' | 'clarify' | 'redirect' | 'block'; reason_code: string }
-  proposed_actions?: Array<{ type: string }>
+  proposed_actions?: Array<{
+    type?: string
+    action?: string
+    requires_confirmation?: boolean
+    conversation_id?: string
+    confirmation_token?: string
+  }>
   error?: { code: string; message: string; retry_after_seconds?: number }
 }
 
@@ -202,10 +208,19 @@ export const Chat: React.FC = () => {
     void send(message)
   }
 
+  const [saveBusy, setSaveBusy] = useState(false)
+  const [savedConvId, setSavedConvId] = useState<string | null>(null)
+  const [saveError, setSaveError] = useState<string | null>(null)
   const retry = () => void send(lastMessage, lastRequestContextRef.current)
   const error = response?.error
   const answer = response?.answer
   const canRetry = Boolean(lastMessage) && (networkError || error || response?.status === 'degraded' || response?.proposed_actions?.some((action) => action.type === 'retry'))
+  const saveAction = response?.proposed_actions?.find(
+    (action) =>
+      (action.action === 'save_conversation' || action.type === 'save_conversation') &&
+      Boolean(action.confirmation_token) &&
+      Boolean(action.conversation_id),
+  )
 
   return (
     <main className="chat-shell" dir={locale === 'ar' ? 'rtl' : 'ltr'}>
@@ -305,6 +320,50 @@ export const Chat: React.FC = () => {
                 </section>
               )}
               {response?.status === 'degraded' && <p className="limitation">Static approved content is shown while the Concierge is limited.</p>}
+              {saveAction && saveAction.conversation_id && saveAction.confirmation_token && (
+                <div className="save-conversation-action" style={{ margin: '0.75rem 0' }}>
+                  <button
+                    type="button"
+                    disabled={saveBusy || savedConvId === saveAction.conversation_id}
+                    onClick={async () => {
+                      if (saveBusy || !saveAction.conversation_id || !saveAction.confirmation_token) return
+                      if (!response?.request_id) {
+                        setSaveError('Unable to save conversation because its request information is unavailable.')
+                        return
+                      }
+                      setSaveBusy(true)
+                      setSaveError(null)
+                      try {
+                        await saveConversation(
+                          saveAction.conversation_id,
+                          saveAction.confirmation_token,
+                          response.request_id,
+                        )
+                        setSavedConvId(saveAction.conversation_id)
+                      } catch (err: unknown) {
+                        setSaveError(
+                          err instanceof ApiHttpError
+                            ? err.message
+                            : 'Unable to save conversation.',
+                        )
+                      } finally {
+                        setSaveBusy(false)
+                      }
+                    }}
+                  >
+                    {savedConvId === saveAction.conversation_id
+                      ? 'Conversation saved'
+                      : saveBusy
+                        ? 'Saving conversation...'
+                        : 'Save conversation'}
+                  </button>
+                  {saveError && (
+                    <p className="error-message" role="alert">
+                      {saveError}
+                    </p>
+                  )}
+                </div>
+              )}
               {response?.citations && response.citations.length > 0 && (
                 <section aria-labelledby="citations-title">
                   <h2 id="citations-title">Sources</h2>

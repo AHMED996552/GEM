@@ -245,6 +245,35 @@ class Concierge:
                     break
         return minutes, interests
 
+    def classify_intent(
+        self,
+        query: str,
+        *,
+        character_id: str | None = None,
+        conversation: tuple[ConversationMessage, ...] = (),
+    ) -> Literal["history", "location", "history_and_location", "character_chat", "tour", "unclear"]:
+        """Classify visitor intent without calling any specialist or database."""
+        if character_id is not None:
+            return "character_chat"
+        normalized_query = " ".join(query.casefold().split())
+        is_tour_clarification_reply = any(
+            message.role == "concierge"
+            and "tour" in message.content.casefold()
+            and ("interest" in message.content.casefold() or "time" in message.content.casefold())
+            for message in conversation
+        )
+        if "tour" in normalized_query or is_tour_clarification_reply:
+            return "tour"
+        place_query = self._location_place_query(query)
+        compound_place_query = self._compound_place_query(query)
+        if compound_place_query is not None and self._is_history_question(query):
+            return "history_and_location"
+        if place_query is not None:
+            return "location"
+        if not self._is_history_question(query):
+            return "unclear"
+        return "history"
+
     async def process_request(
         self,
         query: str,

@@ -14,6 +14,8 @@
 - Always render `answer.text` and `citations`.
 - When `status == "partial"` or `completeness == "partial"`, `answer.text` includes the explicit missing-part sentence (e.g., `"The location is not available."`).
 - Never display internal `trace` details to visitors.
+- **Known limitation (non-seed mode)**: When `content_retrieval_backend` is not `"seed"` (e.g. `"postgres"`), PostgreSQL place loading is not yet implemented, so the location part of a compound answer is reported as unavailable.
+- **Known limitation (Arabic compound & diacritics, F17 deferred)**: Arabic compound questions are not recognised as compound (they are answered by the existing history or location path); location for a subject-only question is deferred; full-diacritics Arabic is classified as `unclear` by the shared rules.
 
 ---
 
@@ -44,7 +46,7 @@
       "locale": "en"
     }
   ],
-  "guard": { "decision": "allow", "reason_code": "allow" },
+  "guard": { "decision": "allow", "reason_code": "supported" },
   "error_code": null,
   "trace_id": "..."
 }

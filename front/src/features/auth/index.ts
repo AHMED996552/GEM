@@ -1,2 +1,2 @@
-// Feature entry point placeholder: auth
-export {}
+export { AccountPage } from './AccountPage'
+export type { AccountPageProps } from './AccountPage'

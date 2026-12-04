@@ -20,6 +20,7 @@ _ITEMS: tuple[dict[str, Any], ...] = (
     {
         "slug": "standing-statue-of-king-thutmose-iii", "name": "Standing Statue of King Thutmose III",
         "name_ar": "تمثال الملك تحتمس الثالث واقفًا",
+        "image_url": "/api/v1/artefact-images/IMG_5742-Medium_jpeg.rf.MwrlcD004vMiU6XSwmCG.jpg",
         "description": "A granite royal statue discovered at the Great Temple of Amun at Karnak. The GEM notes that it may have first been made for Hatshepsut and later reinscribed for Thutmose III.",
         "description_ar": "تمثال ملكي من الجرانيت عُثر عليه في معبد آمون بالكرنك. وتشير صفحة المتحف إلى احتمال صنعه أولًا لحتشبسوت ثم إعادة نقش اسم تحتمس الثالث عليه.",
         "era": "New Kingdom", "era_ar": "الدولة الحديثة", "dynasty": "18",
@@ -55,6 +56,7 @@ def demo_artefacts(locale: str) -> list[dict[str, Any]]:
             "image_storage_key": None, "image_alt": None,
             "era_id": "new-kingdom", "era_slug": "new-kingdom",
             "era_name": item["era_ar"] if locale == "ar" else item["era"],
+            "image_url": item.get("image_url"),
             "place_id": None, "location_name": item["collection_ar"] if locale == "ar" else item["collection"],
             "gem_number": item["gem_number"], "source_url": item["url"],
             "updated_at": None, "is_stale": False,

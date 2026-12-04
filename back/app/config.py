@@ -47,8 +47,14 @@ class Settings(BaseSettings):
 
     concierge_retry_limit: int = 2
     concierge_repair_limit: int = 2
+    uc11_test_mode: bool = False
+
+    def validate_uc11_test_mode(self) -> None:
+        if self.uc11_test_mode and getattr(self, "content_environment", "public") == "production":
+            raise ValueError("uc11_test_mode cannot be enabled when content_environment == 'production'")
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
 
 settings = Settings()
+settings.validate_uc11_test_mode()
