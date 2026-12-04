@@ -28,6 +28,8 @@ services:
     environment:
       - APP_ENV=development
       - DEBUG=True
+      - CONTENT_ENVIRONMENT=demo
+      - CONTENT_RETRIEVAL_BACKEND=seed
       - DATABASE_URL=postgresql+asyncpg://postgres:postgres@db:5432/gem_db
       - SPEECH_MODELS_DIR=/models
     depends_on:

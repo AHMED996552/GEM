@@ -2,14 +2,18 @@ import React, { useState } from 'react'
 
 import { Chat } from '../features/chat'
 import { Home } from '../features/home'
+import { MapExplorer } from '../features/map'
+import { Explore } from '../features/explore'
 import { TourFollower } from '../features/tour'
 
 import './app.css'
 
-type View = 'home' | 'concierge' | 'tours'
+type View = 'home' | 'map' | 'explore' | 'concierge' | 'tours'
 
 const TABS: Array<{ id: View; label: string }> = [
   { id: 'home', label: 'Home' },
+  { id: 'map', label: 'Museum map' },
+  { id: 'explore', label: 'Artefacts & eras' },
   { id: 'concierge', label: 'Concierge' },
   { id: 'tours', label: 'Tours' },
 ]
@@ -33,6 +37,8 @@ export const App: React.FC = () => {
         ))}
       </nav>
       {view === 'home' && <Home />}
+      {view === 'map' && <MapExplorer />}
+      {view === 'explore' && <Explore />}
       {view === 'concierge' && <Chat />}
       {view === 'tours' && <TourFollower />}
     </div>
