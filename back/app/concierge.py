@@ -40,7 +40,7 @@ class ConciergeResult:
     map_result: MapExplorerResult | None = None
     character_result: Any | None = None
     tour_result: TourPlanningResponse | None = None
-    # For a tour clarification: what the visitor already gave and what is still missing.
+    # For a tour clarification: what the visitor already gave and wha   t is still missing.
     tour_known_time_minutes: int | None = None
     tour_known_interests: tuple[str, ...] = ()
     tour_missing: tuple[Literal["time", "interest"], ...] = ()
