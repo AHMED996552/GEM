@@ -10,7 +10,7 @@ describe('UC-4 explore', () => {
     const fetchMock = vi.fn((input: RequestInfo | URL) => {
       const url = String(input)
       if (url.includes('/eras')) return Promise.resolve({ ok: true, json: async () => ({ items: [{ era_id: 'e1', slug: 'new-kingdom', name: 'New Kingdom' }] }) } as Response)
-      if (url.includes('/artefacts/a1')) return Promise.resolve({ ok: true, json: async () => ({ artefact: { artefact_id: 'a1', name: 'Golden Mask', description: 'Reviewed details.', era: { slug: 'new-kingdom', name: 'New Kingdom' }, location: { status: 'unavailable' }, related: [] } }) } as Response)
+      if (url.includes('/artefacts/a1')) return Promise.resolve({ ok: true, json: async () => ({ artefact: { artefact_id: 'a1', name: 'Golden Mask', description: 'Reviewed details.', era: { slug: 'new-kingdom', name: 'New Kingdom' }, location: { status: 'unavailable' }, related: [], updated_at: '2026-11-20T10:00:00Z', is_stale: true } }) } as Response)
       return Promise.resolve({ ok: true, json: async () => ({ items: [artefact] }) } as Response)
     })
     vi.stubGlobal('fetch', fetchMock)
@@ -21,6 +21,8 @@ describe('UC-4 explore', () => {
     fireEvent.click(screen.getByRole('button', { name: 'View artefact' }))
     expect(await screen.findByText('Reviewed details.')).toBeTruthy()
     expect(screen.getByText('Location unavailable')).toBeTruthy()
+    expect(screen.getByText(/Last updated:/)).toBeTruthy()
+    expect(screen.getByRole('status').textContent).toContain('This information may be out of date')
     expect(screen.getByText('No related items available.')).toBeTruthy()
   })
 

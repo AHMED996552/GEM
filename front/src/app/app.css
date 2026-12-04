@@ -147,6 +147,8 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .uc-empty { margin-top: 1.2rem; padding: 1rem; border: 1px dashed var(--gem-border-strong); color: var(--gem-ink-muted); }
 .uc-detail { margin-top: 1.25rem; padding: clamp(1rem, 4vw, 2.5rem); border: 1px solid var(--gem-border); background: var(--gem-surface); }
 .uc-detail h2 { font: 400 clamp(1.7rem, 4vw, 2.6rem) var(--gem-serif); }
+.uc-updated { color: var(--gem-ink-muted); font-size: .9rem; }
+.uc-stale { padding: .75rem 1rem; border-inline-start: 4px solid var(--gem-gold-dark); background: var(--gem-caution-bg); color: var(--gem-caution-ink); }
 .uc-back { margin-bottom: 1rem; background: var(--gem-navy); }
 @media (max-width: 760px) { .uc-map-layout { grid-template-columns: 1fr; } .uc-map-placeholder { min-height: 16rem; } .uc-artifact-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 520px) { .uc-header { flex-direction: column; } .uc-artifact-grid { grid-template-columns: 1fr; } .uc-toolbar label { width: 100%; } }
